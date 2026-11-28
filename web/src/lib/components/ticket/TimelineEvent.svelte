@@ -1,7 +1,7 @@
 <script lang="ts">
 	import {
-		AlarmClock, ArrowRightLeft, BellRing, Ban, CircleCheck, Clock, FileText, Forward, Frown, GitMerge, Link2, Mail, MonitorUp, Paperclip, Pencil, Pin, PinOff, Play,
-		Scissors, Smile, SquareTerminal, StickyNote, Timer, UserPlus
+		AlarmClock, ArrowRightLeft, BellRing, Ban, BookOpen, CircleCheck, Clock, FileText, Forward, Frown, GitMerge, Link2, Mail, MonitorUp, Paperclip, Pencil, Phone, Pin, PinOff, Play,
+		Scissors, ShieldCheck, Smile, SquareTerminal, StickyNote, Timer, UserPlus, Workflow
 	} from '@lucide/svelte';
 	import { api } from '#lib/api.js';
 	import { ago, bytes, cx, datetime } from '#lib/format.js';
@@ -36,13 +36,15 @@
 	const fieldLabels: Record<string, string> = {
 		status: 'status', subject: 'subject', priority: 'priority', assignee: 'assignee', client: 'client', site: 'site',
 		contact: 'contact', board: 'board', type: 'type', team: 'team', category: 'category', parent: 'parent ticket', due: 'due date',
-		follow_up: 'follow-up', estimate: 'estimate', contract: 'contract', billing: 'billing', cc: 'CC', resources: 'resources'
+		follow_up: 'follow-up', estimate: 'estimate', contract: 'contract', billing: 'billing', cc: 'CC', resources: 'resources',
+		tags: 'tags', summary: 'internal summary'
 	};
 	const billingLabels: Record<string, string> = { default: 'as the work type says', billable: 'billable', no_charge: 'no charge' };
 	function changeText(e: TicketEvent): string {
-		const d = e.data as { field: string; from: unknown; to: unknown };
+		const d = e.data as { field: string; from: unknown; to: unknown; custom_field?: string };
 		const show = (v: unknown): string => {
 			if (v === null || v === undefined || v === '' || (Array.isArray(v) && !v.length)) return 'none';
+			if (typeof v === 'boolean') return v ? 'yes' : 'no';
 			if (Array.isArray(v)) return v.join(', ');
 			if (d.field === 'priority') return priorityOf(v as 1).short;
 			if (d.field === 'due' || d.field === 'follow_up') return datetime(String(v));
@@ -53,7 +55,9 @@
 		};
 		if (d.field === 'assignee') return d.to ? `assigned it to ${d.to}` : `unassigned ${d.from ?? ''}`.trim();
 		if (d.field === 'follow_up') return d.to ? `snoozed it until ${show(d.to)}` : 'cleared the snooze';
-		return `changed the ${fieldLabels[d.field] ?? d.field} from ${show(d.from)} to ${show(d.to)}`;
+		// A custom field's change carries its label in `field` (and its name in `custom_field`).
+		const label = d.custom_field ? `“${d.field}”` : (fieldLabels[d.field] ?? d.field.replaceAll('_', ' '));
+		return `changed the ${label} from ${show(d.from)} to ${show(d.to)}`;
 	}
 	const conversational = (k: string) => k === 'created' || k === 'reply' || k === 'message' || k === 'note' || k === 'resolution' || k === 'forward';
 	const files = $derived(t.attachments.filter((a) => a.event_id === e.id));
@@ -306,6 +310,21 @@
 		{:else if e.kind === 'time'}
 			<Clock class="size-3.5 shrink-0" aria-hidden="true" />
 			<span><span class="text-fg">{e.author_name}</span> logged {Math.floor(Number(e.data.minutes) / 60) ? `${Math.floor(Number(e.data.minutes) / 60)} h ` : ''}{Number(e.data.minutes) % 60 ? `${Number(e.data.minutes) % 60} min` : ''} of {e.data.work_type}{e.data.billable ? '' : ' (not billable)'}{#if e.body}: <span class="break-words whitespace-pre-wrap">{e.body}</span>{/if}</span>
+		{:else if e.kind === 'link'}
+			{#if e.data.kb_article_id}<BookOpen class="size-3.5 shrink-0" aria-hidden="true" />{:else}<Link2 class="size-3.5 shrink-0" aria-hidden="true" />{/if}
+			<span>
+				<span class="text-fg">{e.author_name}</span>: {e.body}
+				{#if e.data.kb_article_id}<a class="link ml-1" href="/kb/{e.data.kb_article_id}">Open the article</a>{:else if e.data.other_id && e.data.linked !== false}<a class="link ml-1" href="/tickets/{e.data.other_id}">Open {ticketNumber(Number(e.data.other_number))}</a>{/if}
+			</span>
+		{:else if e.kind === 'rule'}
+			<Workflow class="size-3.5 shrink-0" aria-hidden="true" />
+			<span><span class="text-fg">{e.author_name}</span>: {e.body}</span>
+		{:else if e.kind === 'approval'}
+			<ShieldCheck class="size-3.5 shrink-0" aria-hidden="true" />
+			<span><span class="text-fg">{e.author_name}</span>: <span class="break-words whitespace-pre-wrap">{e.body}</span></span>
+		{:else if e.kind === 'call'}
+			<Phone class="size-3.5 shrink-0" aria-hidden="true" />
+			<span><span class="text-fg">{e.author_name}</span>: <span class="break-words whitespace-pre-wrap">{e.body || 'Logged a call.'}</span></span>
 		{:else if e.kind === 'reminder'}
 			<AlarmClock class="size-3.5 shrink-0" aria-hidden="true" />
 			<span>{e.body || 'Reminder.'}</span>
