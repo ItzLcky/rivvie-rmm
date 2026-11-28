@@ -33,6 +33,8 @@ pub const EVENTS: &[(&str, &str, bool)] = &[
     ("ticket_assigned", "A ticket is assigned to me", true),
     ("ticket_reply", "A client replies on my ticket", false),
     ("sla_warning", "SLA warnings and breaches on my tickets", false),
+    ("ticket_mention", "I'm mentioned in a note", true),
+    ("ticket_follow", "News on tickets I follow", false),
 ];
 
 /// Push on by default for this event. Email is on by default for every event.

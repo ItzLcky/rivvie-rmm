@@ -145,6 +145,8 @@ pub async fn set_status(db: &mut PgConnection, ticket_id: Uuid, status_id: Uuid,
     .execute(&mut *db)
     .await?;
     crate::sla::status_changed(db, ticket_id, old_pause, pause).await?;
+    // Mail on entering the status (T1), sent once this commits.
+    crate::email_templates::status_entered(db, ticket_id, status_id).await?;
     add_event(
         db,
         ticket_id,
