@@ -101,5 +101,6 @@ pub async fn meta(State(st): State<Arc<AppState>>, u: User) -> ApiResult<Json<Va
     Ok(Json(json!({
         "boards": boards, "types": types, "technicians": techs, "teams": teams, "done_categories": DONE,
         "categories": categories, "tags": tags,
+        "workflow": crate::ticket_rules::workflow(&st.db).await?,
     })))
 }

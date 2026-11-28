@@ -200,6 +200,7 @@ pub async fn create(State(st): State<Arc<AppState>>, u: User, Json(b): Json<NewT
     if let Some(p) = b.parent_id {
         tickets::announce(&st, p).await;
     }
+    crate::ticket_rules::fire(&st, created.id, crate::ticket_rules::Trigger::Created).await;
     tickets::notify_created(&st, created.id).await;
     tickets::announce(&st, created.id).await;
     Ok(Json(fetch(&st, &u, created.id).await?))

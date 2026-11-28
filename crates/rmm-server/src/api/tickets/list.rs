@@ -94,6 +94,7 @@ pub async fn list(
         "snoozed" => format!("{open} AND t.follow_up_at > now()"),
         "following" => format!("{open} AND EXISTS (SELECT 1 FROM ticket_followers f WHERE f.ticket_id = t.id AND f.user_id = $10)"),
         "done" => "bs.category IN ('resolved', 'closed')".into(),
+        "approvals" => "EXISTS (SELECT 1 FROM ticket_approvals ap WHERE ap.ticket_id = t.id AND ap.state = 'pending' AND ap.asked_at IS NOT NULL AND ap.user_id = $10)".into(),
         "all" => "true".into(),
         other => return Err(ApiError::BadRequest(format!("unknown view {other}"))),
     };

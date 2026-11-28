@@ -124,6 +124,7 @@ pub async fn add_event(State(st): State<Arc<AppState>>, u: User, Path(id): Path<
             tickets::announce(&st, c).await;
         }
     }
+    crate::ticket_rules::fire(&st, id, crate::ticket_rules::Trigger::Replied { public, since: cur.updated_at }).await;
     tickets::announce(&st, id).await;
     Ok(Json(json!({ "id": event_id, "emailed": emailed.is_some(), "children": copies.len() })))
 }

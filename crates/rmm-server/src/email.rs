@@ -287,6 +287,11 @@ pub async fn receive(st: &AppState, mb: &Mailbox, raw: &[u8]) -> Result<Outcome>
 
     let text = m.body_text(0).map(|t| t.into_owned()).unwrap_or_default();
     let body: String = strip_quoted(&text).chars().take(MAX_BODY_CHARS).collect();
+    let parsed = crate::ticket_rules::parse_email(st, mb.id, &from, &to, &subject, &body).await;
+    if let Some(reason) = parsed.drop {
+        claim("ignored", Some(reason)).execute(&st.db).await?;
+        return Ok(Outcome::Ignored(reason));
+    }
 
     let mut tx = st.db.begin().await?;
     let mut client_message = false;
@@ -355,7 +360,7 @@ pub async fn receive(st: &AppState, mb: &Mailbox, raw: &[u8]) -> Result<Outcome>
         other => {
             // A new request (or a reply to a closed ticket, which starts a new one).
             let followup = other.map(|(id, _, _)| id);
-            let (client_id, contact_id) = resolve_sender(&mut tx, &from).await?;
+            let (client_id, contact_id) = if parsed.triage { (None, None) } else { resolve_sender(&mut tx, &from).await? };
             let site_id: Option<Uuid> = match contact_id {
                 Some(c) => sqlx::query_scalar("SELECT site_id FROM contacts WHERE id = $1").bind(c).fetch_one(&mut *tx).await?,
                 None => None,
@@ -446,6 +451,7 @@ pub async fn receive(st: &AppState, mb: &Mailbox, raw: &[u8]) -> Result<Outcome>
     }
     tx.commit().await?;
     info!(mailbox = %mb.name, %from, ?outcome, "inbound email filed");
+    crate::ticket_rules::email_filed(st, &parsed, ticket_id, matches!(outcome, Outcome::Created(_))).await;
 
     if let Outcome::Created(id) = &outcome {
         tickets::notify_created(st, *id).await;

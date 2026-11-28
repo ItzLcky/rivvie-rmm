@@ -581,6 +581,7 @@ pub async fn alert_opened(st: &AppState, alert_id: Uuid) {
         };
         tx.commit().await?;
         if let Some(t) = new_ticket {
+            crate::ticket_rules::fire(st, t, crate::ticket_rules::Trigger::Created).await;
             notify_created(st, t).await;
         }
         Ok(Some(ticket))
@@ -748,8 +749,8 @@ pub fn human_duration(secs: u64) -> String {
 /// Moves resolved tickets to their board's closed status after `days`.
 pub async fn auto_close(st: &AppState, days: u32) -> sqlx::Result<usize> {
     let due: Vec<Uuid> = sqlx::query_scalar(
-        "SELECT t.id FROM tickets t JOIN board_statuses s ON s.id = t.status_id
-          WHERE s.category = 'resolved' AND t.resolved_at < now() - make_interval(days => $1) LIMIT 500",
+        "SELECT t.id FROM tickets t JOIN board_statuses s ON s.id = t.status_id JOIN boards b ON b.id = t.board_id
+          WHERE s.category = 'resolved' AND t.resolved_at < now() - make_interval(days => coalesce(b.auto_close_days, $1)) LIMIT 500",
     )
     .bind(days as i32)
     .fetch_all(&st.db)

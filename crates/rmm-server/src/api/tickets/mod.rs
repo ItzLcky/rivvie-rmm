@@ -26,6 +26,11 @@ mod list;
 mod meta;
 mod people;
 mod update;
+// Ticket rules (T3).
+mod approvals;
+mod pools;
+mod recurring;
+mod rules;
 
 pub use bulk::*;
 pub use create::*;
@@ -36,6 +41,11 @@ pub use list::*;
 pub use meta::*;
 pub use people::*;
 pub use update::*;
+// Ticket rules (T3).
+pub use approvals::*;
+pub use pools::*;
+pub use recurring::*;
+pub use rules::*;
 
 #[derive(Serialize, sqlx::FromRow)]
 pub struct TicketRow {

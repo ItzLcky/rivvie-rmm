@@ -211,6 +211,7 @@ pub(super) async fn apply(_st: &AppState, u: &User, db: &mut PgConnection, cur: 
         if !on_board {
             return Err(ApiError::BadRequest("that status isn't on the ticket's board".into()));
         }
+        crate::ticket_rules::check_move(db, u, id, s).await?;
         gate(db, id, s).await?;
         tickets::set_status(db, id, s, &author).await?;
     }
@@ -429,6 +430,7 @@ pub async fn update(State(st): State<Arc<AppState>>, u: User, Path(id): Path<Uui
     let notify = apply(&st, &u, &mut tx, &cur, &p).await?;
     tx.commit().await?;
     after_change(&st, &u, id, notify).await;
+    crate::ticket_rules::fire(&st, id, crate::ticket_rules::Trigger::Updated(cur.updated_at)).await;
     // Parents show their children, and children their parent.
     let now = fetch(&st, &u, id).await?;
     for t in [cur.parent_id, now.parent_id].into_iter().flatten().filter(|_| cur.parent_id != now.parent_id) {

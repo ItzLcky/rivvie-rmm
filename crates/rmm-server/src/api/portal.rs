@@ -679,6 +679,7 @@ async fn create_ticket_with(st: &Arc<AppState>, c: &Contact, form: Multipart, fi
     tx.commit().await?;
     // If this fails the ticket stays and the caller removes the files.
     record_files(st, created.id, created.event_id, c.id, files).await?;
+    crate::ticket_rules::fire(st, created.id, crate::ticket_rules::Trigger::Created).await;
     tickets::notify_created(st, created.id).await;
     tickets::announce(st, created.id).await;
     Ok(Json(json!({ "id": created.id, "number": created.number })))
@@ -730,6 +731,7 @@ async fn add_message_with(
     if let Err(e) = crate::email::queue_client_message(st, id, &c.name).await {
         tracing::warn!(ticket = %id, "telling the assignee about a portal reply: {e:#}");
     }
+    crate::ticket_rules::fire(st, id, crate::ticket_rules::Trigger::ClientReplied).await;
     tickets::announce(st, id).await;
     Ok(Json(json!({ "id": event })))
 }
