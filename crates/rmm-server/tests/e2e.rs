@@ -8732,7 +8732,7 @@ async fn fields_tags_notes_views(url: &str, admin: &Api, db: &sqlx::PgPool, dir:
     assert_eq!((view["client_id"].as_str(), view["shared"].as_bool(), view["can_edit"].as_bool()), (Some(a_id), Some(false), Some(true)));
     let view_id = view["id"].as_str().unwrap().to_string();
     for (what, body) in [
-        ("another page", json!({ "page": "tickets", "name": "x", "query": "q=1" })),
+        ("a page without views", json!({ "page": "devices", "name": "x", "query": "q=1" })),
         ("an unknown key", json!({ "page": "agents", "name": "x", "query": "evil=1" })),
         ("a paging cursor", json!({ "page": "agents", "name": "x", "query": "after=abc" })),
         ("a client that isn't one", json!({ "page": "agents", "name": "x", "query": "client=nope" })),
