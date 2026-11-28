@@ -1,7 +1,7 @@
 <script lang="ts">
-	import { goto } from '$app/navigation';
+	import { beforeNavigate, goto } from '$app/navigation';
 	import { page } from '$app/state';
-	import { ChevronDown, ChevronRight, Download, LifeBuoy, List, Plus, Search, UserCheck } from '@lucide/svelte';
+	import { ChevronDown, ChevronRight, Download, LifeBuoy, List, Plus, Repeat, Search, UserCheck } from '@lucide/svelte';
 	import { untrack } from 'svelte';
 	import { api } from '#lib/api.js';
 	import { num, plural } from '#lib/format.js';
@@ -14,6 +14,7 @@
 	import { categories, priorities, ticketMeta, ticketNumber } from '#lib/servicedesk/tickets.svelte.js';
 	import type { SavedViewDefault, TicketGroup, TicketSavedView, TicketViewCounts } from '#lib/servicedesk/types.js';
 	import { activeFilterCount, builtinViews, exportCsv, groupings, listParams, withStatusGate } from '#lib/servicedesk/views.svelte.js';
+	import { LIST_QUERY_KEY } from '#lib/servicedesk/workspace.svelte.js';
 	import { can, session } from '#lib/session.svelte.js';
 	import { attempt, toast } from '#lib/toast.svelte.js';
 	import type { CustomField, Page, StatusCategory, Ticket, TicketMeta } from '#lib/types.js';
@@ -84,6 +85,16 @@
 	const layout = $derived(param('layout') === 'board' && oneBoard ? 'board' : 'list');
 
 	const list = paged<Ticket>(() => `/tickets${qs({ ...params, sort: sort.key, dir: sort.dir })}`);
+	// Opening a ticket from here (a row, a card, the peek, Enter) keeps this list for the ticket
+	// page's previous / next arrows.
+	beforeNavigate(({ to }) => {
+		if (!to || !/^\/tickets\/[0-9a-f-]{36}$/.test(to.url.pathname)) return;
+		try {
+			sessionStorage.setItem(LIST_QUERY_KEY, qs({ ...params, sort: sort.key, dir: sort.dir }).replace(/^\?/, ''));
+		} catch {
+			// No storage (a private window): no arrows.
+		}
+	});
 	liveReload(() => list.reload(), (e) => e.type === 'ticket', { debounceMs: 1000 });
 
 	// Grouped: the groups with their totals, and each open group's rows, paged on their own.
@@ -266,7 +277,7 @@
 	description={scoped ? `${scoped.name}'s tickets.` : 'Requests from clients by email and the dashboard, and tickets opened by alert policies.'}
 	menu={can('technician') ? [{ label: 'Export the list as CSV', icon: Download, onSelect: () => attempt(() => exportCsv({ query: qs({ ...params, sort: sort.key, dir: sort.dir }) })) }] : undefined}
 >
-	{#snippet actions()}{#if can('technician')}<Button variant="primary" icon={Plus} onclick={() => (creating = true)}>New ticket</Button>{/if}{/snippet}
+	{#snippet actions()}{#if can('technician')}<Button variant="secondary" icon={Repeat} href="/tickets/recurring">Recurring</Button><Button variant="primary" icon={Plus} onclick={() => (creating = true)}>New ticket</Button>{/if}{/snippet}
 </PageHeader>
 
 {#snippet groupHeader(value: string)}

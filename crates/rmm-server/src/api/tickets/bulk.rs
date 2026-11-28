@@ -79,8 +79,11 @@ pub async fn bulk(State(st): State<Arc<AppState>>, u: User, Json(b): Json<Bulk>)
     }
     let mut changed = 0;
     let mut notify = vec![];
-    let mut emails: Vec<(Uuid, i64, String)> = vec![];
+    // (ticket, event, text, a reply rather than a resolution)
+    let mut emails: Vec<(Uuid, i64, String, bool)> = vec![];
     let mut assigned: Vec<(Uuid, Uuid)> = vec![];
+    // Each ticket's updated_at before the change, for the rules.
+    let mut before: Vec<(Uuid, chrono::DateTime<chrono::Utc>)> = vec![];
     let author = Author::user(u.id);
     let mut tx = st.db.begin().await?;
     let add_tags = check_tags(&mut tx, &b.add_tags).await?;
@@ -88,11 +91,12 @@ pub async fn bulk(State(st): State<Arc<AppState>>, u: User, Json(b): Json<Bulk>)
     for id in &b.ids {
         let cur = fetch(&st, &u, *id).await?;
         sqlx::query("SELECT 1 FROM tickets WHERE id = $1 FOR UPDATE").bind(id).execute(&mut *tx).await?;
+        before.push((*id, cur.updated_at));
         if let Some(r) = &resolution {
-            let e = tickets::add_event(&mut tx, *id, "resolution", true, &author, r, json!({})).await?;
+            let e = tickets::add_event(&mut tx, *id, "resolution", true, &author, r, json!({ "format": "md" })).await?;
             sqlx::query("UPDATE tickets SET resolution = $2 WHERE id = $1").bind(id).bind(r).execute(&mut *tx).await?;
             crate::sla::replied(&mut tx, *id).await?;
-            emails.push((*id, e, r.clone()));
+            emails.push((*id, e, r.clone(), false));
         }
         // On a new board, the category of status it's in now (or the one asked for).
         let board = b.board_id.filter(|bd| *bd != cur.board_id);
@@ -123,16 +127,34 @@ pub async fn bulk(State(st): State<Arc<AppState>>, u: User, Json(b): Json<Bulk>)
             assigned.extend(resources(&mut tx, &u, *id, &b.add_resources, &b.remove_resources).await?.into_iter().map(|a| (*id, a)));
         }
         if let Some(r) = &reply {
-            let e = tickets::add_event(&mut tx, *id, "reply", true, &author, r, json!({})).await?;
+            // Markdown, as the composer writes it.
+            let e = tickets::add_event(&mut tx, *id, "reply", true, &author, r, json!({ "format": "md" })).await?;
             crate::sla::replied(&mut tx, *id).await?;
             tickets::add_follower(&mut tx, *id, u.id).await?;
-            emails.push((*id, e, r.clone()));
+            emails.push((*id, e, r.clone(), true));
+        }
+        if resolution.is_some() || reply.is_some() {
+            // The contact hears from this step already: no separate status mail for them.
+            crate::email_templates::status_mail_covered(&mut tx, *id).await?;
         }
         changed += 1;
     }
     tx.commit().await?;
-    for (id, event, body) in &emails {
-        if let Err(e) = crate::email::queue_reply(&st, *id, *event, body, &u.name).await {
+    for (id, event, body, is_reply) in &emails {
+        // As the composer sends them: the reply (or resolved) template, Markdown, the ticket's CC
+        // list and the technician's signature.
+        let r = crate::email::Reply {
+            ticket_id: *id,
+            event_id: *event,
+            body,
+            markdown: true,
+            author_id: Some(u.id),
+            author: &u.name,
+            cc: true,
+            bcc: vec![],
+            template: if *is_reply { "reply" } else { "resolved" },
+        };
+        if let Err(e) = crate::email::send_reply(&st, r).await {
             tracing::warn!(ticket = %id, "queueing reply email: {e:#}");
         }
     }
@@ -144,6 +166,11 @@ pub async fn bulk(State(st): State<Arc<AppState>>, u: User, Json(b): Json<Bulk>)
     for id in &b.ids {
         let n = notify.iter().find(|(t, _)| t == id).map(|(_, a)| *a);
         after_change(&st, &u, *id, n).await;
+    }
+    // The rules, per ticket, as a single edit or reply would run them.
+    for (id, since) in before {
+        let trigger = if reply.is_some() { crate::ticket_rules::Trigger::Replied { public: true, since } } else { crate::ticket_rules::Trigger::Updated(since) };
+        crate::ticket_rules::fire(&st, id, trigger).await;
     }
     if let Some(Some(p)) = b.parent_id {
         tickets::announce(&st, p).await;
