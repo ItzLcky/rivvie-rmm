@@ -1,6 +1,6 @@
 //! Scheduled and emailed reports (docs/design/scheduled-reports.md).
 //!
-//! A `report_schedules` row names one of the four reports ([`Kind`]), a range preset, a cron
+//! A `report_schedules` row names one of the reports ([`Kind`]), a range preset, a cron
 //! timetable in a time zone, and who gets it. Every [`TICK`] the due rows are claimed
 //! (`FOR UPDATE SKIP LOCKED`, moved to their next time as in [`crate::scheduler`]) and run:
 //! the report is built **with the owner's access as it is now** (a lost permission or client
@@ -87,7 +87,7 @@ pub fn preset_of(kind: Kind, params: &Value) -> Result<Preset, String> {
 /// Whether a contact of `contact_client` may receive this report.
 pub fn recipient_rule(kind: Kind, client: Option<Uuid>, contact_client: Uuid) -> Result<(), String> {
     match kind {
-        Kind::Utilisation | Kind::Profitability => Err(format!("a {} report never goes to client contacts", kind.as_str())),
+        Kind::Utilisation | Kind::Profitability | Kind::Tickets => Err(format!("a {} report never goes to client contacts", kind.as_str())),
         Kind::Qbr | Kind::ServiceDesk => match client {
             Some(c) if c == contact_client => Ok(()),
             Some(_) => Err("a contact only receives reports about their own client".into()),
@@ -125,7 +125,7 @@ pub fn cannot_receive(r: &User, owner: &User, kind: Kind, client: Option<Uuid>) 
     if let Some(why) = cannot_view(r, kind, client) {
         return Some(why);
     }
-    let many = matches!(kind, Kind::Profitability) || (kind == Kind::ServiceDesk && client.is_none());
+    let many = matches!(kind, Kind::Profitability) || (matches!(kind, Kind::ServiceDesk | Kind::Tickets) && client.is_none());
     (many && !covers(r, owner)).then(|| "can't see every client the report covers".into())
 }
 
@@ -457,6 +457,7 @@ mod tests {
         assert!(recipient_rule(Kind::ServiceDesk, None, a).is_err());
         assert!(recipient_rule(Kind::Profitability, None, a).is_err());
         assert!(recipient_rule(Kind::Utilisation, Some(a), a).is_err());
+        assert!(recipient_rule(Kind::Tickets, Some(a), a).is_err(), "staff figures never go to contacts");
     }
 
     #[test]

@@ -56,12 +56,35 @@ pub async fn send_due(st: &AppState) -> Result<usize> {
 
 /// Records an answer (or a changed one). Returns the ticket.
 pub async fn answer(st: &AppState, token: &str, rating: &str, comment: &str) -> sqlx::Result<Option<Uuid>> {
+    let ticket: Option<Uuid> =
+        sqlx::query_scalar("SELECT ticket_id FROM csat_surveys WHERE token_hash = $1").bind(auth::token_hash(token)).fetch_optional(&st.db).await?;
+    match ticket {
+        Some(t) => answer_ticket(st, t, rating, comment).await,
+        None => Ok(None),
+    }
+}
+
+/// Starts the ticket's survey without mailing it (the client is answering in the portal), unless
+/// there is one already.
+pub async fn open_for(st: &AppState, ticket: Uuid, contact: Uuid, email: &str) -> sqlx::Result<()> {
+    sqlx::query("INSERT INTO csat_surveys (ticket_id, token_hash, contact_id, email) VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING")
+        .bind(ticket)
+        .bind(auth::token_hash(&auth::random_token()))
+        .bind(contact)
+        .bind(email)
+        .execute(&st.db)
+        .await?;
+    Ok(())
+}
+
+/// [`answer`] for the ticket's survey (the portal's inline rating, T5).
+pub async fn answer_ticket(st: &AppState, ticket: Uuid, rating: &str, comment: &str) -> sqlx::Result<Option<Uuid>> {
     let mut tx = st.db.begin().await?;
     #[allow(clippy::type_complexity)]
     let row: Option<(Uuid, Option<String>, String, Option<Uuid>, String)> = sqlx::query_as(
-        "SELECT ticket_id, rating, comment, contact_id, email FROM csat_surveys WHERE token_hash = $1 FOR UPDATE",
+        "SELECT ticket_id, rating, comment, contact_id, email FROM csat_surveys WHERE ticket_id = $1 FOR UPDATE",
     )
-    .bind(auth::token_hash(token))
+    .bind(ticket)
     .fetch_optional(&mut *tx)
     .await?;
     let Some((ticket, old_rating, old_comment, contact, email)) = row else { return Ok(None) };

@@ -18,6 +18,10 @@ use crate::error::{ApiError, ApiResult};
 use crate::pdf::Block;
 use crate::state::AppState;
 
+// Ticket analysis (T5).
+mod tickets;
+pub use tickets::*;
+
 #[derive(Deserialize)]
 pub struct Range {
     from: Option<NaiveDate>,
@@ -632,10 +636,12 @@ pub(crate) enum Kind {
     Utilisation,
     Profitability,
     Qbr,
+    /// Ticket analysis (T5).
+    Tickets,
 }
 
 impl Kind {
-    pub const ALL: [Kind; 4] = [Kind::ServiceDesk, Kind::Utilisation, Kind::Profitability, Kind::Qbr];
+    pub const ALL: [Kind; 5] = [Kind::ServiceDesk, Kind::Utilisation, Kind::Profitability, Kind::Qbr, Kind::Tickets];
 
     pub fn parse(s: &str) -> Option<Kind> {
         Kind::ALL.into_iter().find(|k| k.as_str() == s)
@@ -647,6 +653,7 @@ impl Kind {
             Kind::Utilisation => "utilisation",
             Kind::Profitability => "profitability",
             Kind::Qbr => "qbr",
+            Kind::Tickets => "tickets",
         }
     }
 
@@ -656,6 +663,7 @@ impl Kind {
             Kind::Utilisation => "Technician utilisation",
             Kind::Profitability => "Client profitability",
             Kind::Qbr => "Quarterly business review",
+            Kind::Tickets => "Ticket analysis",
         }
     }
 }
@@ -682,6 +690,7 @@ pub(crate) async fn render(st: &AppState, u: &User, kind: Kind, client: Option<U
     };
     let r = match kind {
         Kind::Qbr => return build_qbr(st, u, client.ok_or_else(|| ApiError::BadRequest("a QBR is for one client".into()))?, from, to).await,
+        Kind::Tickets => return render_tickets(st, u, client, from, to).await,
         Kind::ServiceDesk => Rendered {
             title: kind.title().into(),
             subtitle,

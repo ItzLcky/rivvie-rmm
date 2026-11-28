@@ -41,6 +41,10 @@ mod tags;
 mod alert_notes;
 mod presence;
 mod workspace;
+// Ticket portal and reports (T5).
+mod catalog;
+mod dashboard;
+mod knowledge;
 
 pub use bulk::*;
 pub use create::*;
@@ -65,6 +69,10 @@ pub use tags::*;
 pub use alert_notes::*;
 pub use presence::*;
 pub use workspace::*;
+// Ticket portal and reports (T5).
+pub use catalog::*;
+pub use dashboard::*;
+pub use knowledge::*;
 
 #[derive(Serialize, sqlx::FromRow)]
 pub struct TicketRow {
@@ -308,7 +316,7 @@ async fn check_category(db: &mut PgConnection, category: Uuid, board: Uuid) -> A
 }
 
 /// Whether the category (with its parents) may be used on the board; false for a missing one.
-async fn category_allowed(db: &mut PgConnection, category: Uuid, board: Uuid) -> sqlx::Result<bool> {
+pub(crate) async fn category_allowed(db: &mut PgConnection, category: Uuid, board: Uuid) -> sqlx::Result<bool> {
     sqlx::query_scalar(
         "WITH RECURSIVE path AS (
              SELECT id, parent_id, board_ids FROM ticket_categories WHERE id = $1

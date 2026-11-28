@@ -22,6 +22,10 @@ use uuid::Uuid;
 
 use super::attachments;
 use crate::auth;
+
+// Portal, knowledge and reporting (T5): the request catalog, the ticket page's extras, approvals.
+mod desk;
+pub use desk::*;
 use crate::error::{ApiError, ApiResult};
 use crate::ratelimit::ClientIp;
 use crate::state::AppState;
@@ -339,7 +343,19 @@ pub async fn me(State(st): State<Arc<AppState>>, c: Contact) -> ApiResult<Json<V
     .fetch_one(&st.db)
     .await?;
     let welcome: String = sqlx::query_scalar("SELECT portal_welcome FROM company_settings").fetch_one(&st.db).await?;
+    // T5: approvals waiting on this contact, and whether the catalog has anything to offer.
+    let (approvals, catalog): (i64, bool) = sqlx::query_as(
+        "SELECT (SELECT count(*) FROM ticket_approvals a JOIN tickets t ON t.id = a.ticket_id
+                  WHERE a.contact_id = $1 AND a.state = 'pending' AND a.asked_at IS NOT NULL AND t.client_id = $2 AND t.merged_into IS NULL),
+                EXISTS (SELECT 1 FROM request_forms f WHERE f.enabled AND (cardinality(f.client_ids) = 0 OR $2 = ANY(f.client_ids)))",
+    )
+    .bind(c.id)
+    .bind(c.client_id)
+    .fetch_one(&st.db)
+    .await?;
     Ok(Json(json!({
+        "approvals_pending": approvals,
+        "catalog": catalog,
         "contact": c,
         "company_name": st.company().company_name,
         "welcome": welcome,
@@ -456,18 +472,30 @@ pub struct PortalTicket {
     subject: String,
     status_name: String,
     status_category: String,
+    /// What the client sees for the status (T5); '' = the portal's wording for the category.
+    portal_label: String,
     priority: i16,
     contact_name: Option<String>,
     created_at: DateTime<Utc>,
     /// The last public activity (internal work doesn't show here).
     last_activity_at: DateTime<Utc>,
     merged_into: Option<Uuid>,
+    resolved_at: Option<DateTime<Utc>>,
+    // Staff-side facts the portal's own handlers use; never sent.
+    #[serde(skip)]
+    board_id: Uuid,
+    #[serde(skip)]
+    type_id: Option<Uuid>,
+    #[serde(skip)]
+    source: String,
+    #[serde(skip)]
+    cc: Vec<String>,
 }
 
-const TICKET_COLS: &str = "t.id, t.number, t.subject, s.name AS status_name, s.category AS status_category, t.priority,
+const TICKET_COLS: &str = "t.id, t.number, t.subject, s.name AS status_name, s.category AS status_category, s.portal_label, t.priority,
      co.name AS contact_name, t.created_at,
      coalesce((SELECT max(e.created_at) FROM ticket_events e WHERE e.ticket_id = t.id AND e.public), t.created_at) AS last_activity_at,
-     t.merged_into
+     t.merged_into, t.resolved_at, t.board_id, t.type_id, t.source, t.cc
   FROM tickets t JOIN board_statuses s ON s.id = t.status_id LEFT JOIN contacts co ON co.id = t.contact_id";
 
 #[derive(Deserialize)]
@@ -522,6 +550,8 @@ pub struct PortalEvent {
     author_kind: String,
     author_name: String,
     body: String,
+    /// `md` when the body is Markdown (T1); otherwise plain text.
+    format: Option<String>,
     created_at: DateTime<Utc>,
 }
 
@@ -543,7 +573,8 @@ pub async fn ticket(State(st): State<Arc<AppState>>, c: Contact, Path(id): Path<
     let t = visible(&st, &c, id).await?;
     let events: Vec<PortalEvent> = sqlx::query_as(
         "SELECT e.id, e.kind, CASE WHEN e.author_id IS NOT NULL OR (e.author_contact_id IS NULL AND e.kind = 'reply') THEN 'staff' ELSE 'contact' END AS author_kind,
-                coalesce(u.name, co.name, nullif(e.author_name, ''), 'Support') AS author_name, e.body, e.created_at
+                coalesce(u.name, co.name, nullif(e.author_name, ''), 'Support') AS author_name, e.body,
+                e.data->>'format' AS format, e.created_at
            FROM ticket_events e LEFT JOIN users u ON u.id = e.author_id LEFT JOIN contacts co ON co.id = e.author_contact_id
           WHERE e.ticket_id = $1 AND e.public AND e.kind IN ('created', 'reply', 'message') ORDER BY e.id",
     )
@@ -566,22 +597,36 @@ pub async fn ticket(State(st): State<Arc<AppState>>, c: Contact, Path(id): Path<
     v["events"] = json!(events);
     v["attachments"] = json!(attachments);
     v["merged_into_number"] = json!(merged_into_number);
+    // Portal, knowledge and reporting (T5): CC, visible fields, approvals, CSAT, reopening.
+    desk::extend_detail(&st, &c, &t, &mut v).await?;
     Ok(Json(v))
 }
 
 /// Text fields and files from a portal form. Files are streamed to storage as they arrive;
 /// the caller records them with [`record_files`], or removes them with
 /// [`attachments::discard`] if the request fails.
-async fn read_form(st: &AppState, mut form: Multipart, saved: &mut Vec<attachments::Saved>) -> ApiResult<std::collections::HashMap<String, String>> {
+async fn read_form(st: &AppState, form: Multipart, saved: &mut Vec<attachments::Saved>) -> ApiResult<std::collections::HashMap<String, String>> {
+    read_form_named(st, form, saved, &mut vec![]).await
+}
+
+/// [`read_form`], also noting which field each saved file came in (`file`, or `file:<question
+/// id>` from a request form).
+async fn read_form_named(
+    st: &AppState,
+    mut form: Multipart,
+    saved: &mut Vec<attachments::Saved>,
+    file_fields: &mut Vec<String>,
+) -> ApiResult<std::collections::HashMap<String, String>> {
     let mut fields = std::collections::HashMap::new();
     while let Some(f) = form.next_field().await.map_err(|e| attachments::multipart_error(st, e))? {
         let name = f.name().unwrap_or_default().to_string();
-        if name == "file" {
+        if name == "file" || name.starts_with("file:") {
             if saved.len() >= MAX_FILES {
                 return Err(ApiError::BadRequest(format!("at most {MAX_FILES} files")));
             }
             if let Some(file) = attachments::save(st, f).await? {
                 saved.push(file);
+                file_fields.push(name);
             }
         } else {
             // Read in pieces: the route takes bodies big enough for files, a text field gets 1 MB.
@@ -635,7 +680,13 @@ pub async fn create_ticket(State(st): State<Arc<AppState>>, c: Contact, form: Mu
 }
 
 async fn create_ticket_with(st: &Arc<AppState>, c: &Contact, form: Multipart, files: &mut Vec<attachments::Saved>) -> ApiResult<Json<Value>> {
-    let fields = read_form(st, form, files).await?;
+    let mut file_fields = vec![];
+    let fields = read_form_named(st, form, files, &mut file_fields).await?;
+    // A request from the catalog (T5): its form decides the type, board and what's asked.
+    if let Some(form_id) = fields.get("form_id").map(|s| s.trim()).filter(|s| !s.is_empty()) {
+        let form_id: Uuid = form_id.parse().map_err(|_| ApiError::NotFound("request form"))?;
+        return desk::create_from_form(st, c, form_id, &fields, files, &file_fields).await;
+    }
     let subject = fields.get("subject").map(|s| s.split_whitespace().collect::<Vec<_>>().join(" ")).unwrap_or_default();
     if subject.is_empty() || subject.chars().count() > 300 {
         return Err(ApiError::BadRequest("give the request a subject (up to 300 characters)".into()));

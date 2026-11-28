@@ -226,7 +226,7 @@ pub async fn create(State(st): State<Arc<AppState>>, u: User, Json(b): Json<NewT
 
 /// Copies a ticket template's checklist onto a new ticket. The template must be shared or the
 /// ticket's client's.
-async fn apply_checklist(db: &mut PgConnection, ticket: Uuid, template: Uuid, client: Option<Uuid>) -> ApiResult<()> {
+pub(crate) async fn apply_checklist(db: &mut PgConnection, ticket: Uuid, template: Uuid, client: Option<Uuid>) -> ApiResult<()> {
     let row: Option<(Option<Uuid>, sqlx::types::Json<Vec<Value>>)> =
         sqlx::query_as("SELECT client_id, checklist FROM ticket_templates WHERE id = $1").bind(template).fetch_optional(&mut *db).await?;
     let Some((tclient, items)) = row else { return Err(ApiError::NotFound("ticket template")) };
