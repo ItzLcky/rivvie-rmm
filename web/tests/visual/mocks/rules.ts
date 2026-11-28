@@ -90,6 +90,14 @@ function build() {
 	return { ticketRules, ruleRuns, assignmentPools, transitions, ticketSchedules, approvals };
 }
 
+/** Extra fields for `/tickets/meta`: the boards' transitions and approval holds. */
+export function rulesMeta(): Record<string, unknown> {
+	const { transitions } = (built ??= build());
+	const by: Record<string, Record<string, string[]>> = {};
+	for (const t of transitions.transitions) ((by[t.board_id] ??= {})[t.from_status_id] ??= []).push(t.to_status_id);
+	return { workflow: { transitions: by, approval_holds: transitions.approval_holds } };
+}
+
 /** GET routes this file answers; undefined for the rest. */
 export function rulesRoute(path: string, q: URLSearchParams): unknown {
 	const { ticketRules, ruleRuns, assignmentPools, transitions, ticketSchedules, approvals } = (built ??= build());

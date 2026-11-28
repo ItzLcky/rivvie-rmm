@@ -5,7 +5,7 @@
 import type { Page, Route } from '@playwright/test';
 import { readFileSync } from 'node:fs';
 import { coreDetail, coreMeta, coreRoute, coreTicket } from './mocks/core.js';
-import { rulesRoute } from './mocks/rules.js';
+import { rulesMeta, rulesRoute } from './mocks/rules.js';
 import { viewsRoute, viewsTicket } from './mocks/views.js';
 import { commsRoute } from './mocks/comms.js';
 import { ticketFieldDefs, workspaceDetail, workspaceMeta, workspacePost, workspaceRoute } from './mocks/workspace.js';
@@ -517,7 +517,7 @@ const boardStatuses = (b: string) =>
 		([name, category], position) => ({ id: `${b}-st-${category}`, name, category, position })
 	);
 const boards = [
-	{ id: 'b-desk', name: 'Service Desk', description: 'Requests and incidents from clients.', position: 0, statuses: boardStatuses('b-desk'), open_tickets: 4, default_team_id: null, notify_channel_ids: [] },
+	{ id: 'b-desk', name: 'Service Desk', description: 'Requests and incidents from clients.', position: 0, statuses: boardStatuses('b-desk'), open_tickets: 4, default_team_id: null, notify_channel_ids: [], default_pool_id: 'pool-t1', default_pool_name: 'Tier 1' },
 	{ id: 'b-alerts', name: 'Alerts', description: 'Tickets opened by alert policies.', position: 1, statuses: boardStatuses('b-alerts'), open_tickets: 1, default_team_id: null, notify_channel_ids: [] }
 ];
 const ticketTypes = ['Incident', 'Service request', 'Problem', 'Change', 'Alert'].map((name, position) => ({ id: `tt-${position}`, name, position }));
@@ -2068,7 +2068,7 @@ export async function mockApi(p: Page, opts: { signedIn?: boolean; ssoRequired?:
 		if (path.match(/^\/agents\/[^/]+\/services$/)) return json({ services, services_at: ago(3), alerting: ['nginx.service'] });
 		if (path.match(/^\/agents\/[^/]+\/log-events$/)) return json(logEvents);
 		if (path === '/tickets/summary') return json({ open: 4, mine: 1, unassigned: 2, triage: 1, waiting: 1, team: 0, breached: 0 });
-		if (path === '/tickets/meta') return json({ boards, types: ticketTypes, technicians: [{ id: 'u-1', name: 'Dana Admin', email: admin.email, client_ids: null }, { id: 'u-2', name: 'Terry Tech', email: 'terry@northwind.example', client_ids: ['c-acme', 'c-globex'] }], teams: [], ...coreMeta(), ...workspaceMeta() });
+		if (path === '/tickets/meta') return json({ boards, types: ticketTypes, technicians: [{ id: 'u-1', name: 'Dana Admin', email: admin.email, client_ids: null }, { id: 'u-2', name: 'Terry Tech', email: 'terry@northwind.example', client_ids: ['c-acme', 'c-globex'] }], teams: [], ...coreMeta(), ...workspaceMeta(), ...rulesMeta() });
 		if (path === '/tickets') return json(page(ticketList(q), Number(q.get('limit') ?? 50)));
 		if ((m = path.match(/^\/tickets\/([^/]+)$/))) return json(ticketDetail(tickets.find((t) => t.id === m![1])!));
 		if (path === '/report-schedules') return json(reportSchedules);

@@ -1,7 +1,7 @@
 /**
  * Mocks for the ticket workspace (docs/design/ticketing-revamp.md, T4): ticket custom fields,
  * links, alert notes, the contact and client cards, context and devices, presence. mock.ts
- * spreads these into the ticket detail, `/tickets/meta` and `/custom-fields`, and asks
+ * spreads these into the ticket detail (its tags come from the ticket row, as on the server), `/tickets/meta` and `/custom-fields`, and asks
  * `workspaceRoute` first for the routes below.
  */
 import { NOW } from '../mock.js';
@@ -29,7 +29,7 @@ const value = (f: (typeof ticketFieldDefs)[number], v: unknown) => ({
 export function workspaceDetail(id: string, clientId: string | null): Record<string, unknown> {
 	const acme = clientId === 'c-acme';
 	const base = {
-		summary: '', custom_fields: [] as unknown[], links: [] as unknown[], merged: [] as unknown[], alerts: [] as unknown[], alert_notes: [] as unknown[], tags: [] as unknown[],
+		summary: '', custom_fields: [] as unknown[], links: [] as unknown[], merged: [] as unknown[], alerts: [] as unknown[], alert_notes: [] as unknown[], approval_state: 'none',
 		contact: null as unknown, client: clientId ? { id: clientId, name: acme ? 'Acme Corp' : 'Client', billing_address: acme ? '12 Harbour Road\nPortsmouth PO1 2AB' : '', sla_policy_name: 'Standard' } : null
 	};
 	if (id === 't-1')
@@ -40,7 +40,7 @@ export function workspaceDetail(id: string, clientId: string | null): Record<str
 			links: [{ id: 't-5', number: 10405, subject: 'Renew the SSL certificate for the intranet', status_name: 'In progress', status_category: 'open', kind: 'related', outgoing: true, label: 'Related to' }],
 			merged: [{ id: 't-9', number: 10409, subject: 'Printer broken again', merged_at: ago(240) }],
 			alert_notes: [{ id: 'an-1', body: 'No on-site work without a PO number from Ann.', severity: 'danger' }],
-			tags: [{ id: 'tag-vip', name: 'VIP', color: 'amber' }],
+			approval_state: 'pending',
 			contact: { id: 'ct-ann', name: 'Ann Lopez', email: 'ann@acme.example', phone: '+1 555 0101', job_title: 'Office manager', vip: true, is_primary: true, portal_enabled: true, portal_last_login_at: ago(60 * 26) }
 		};
 	if (id === 't-6')

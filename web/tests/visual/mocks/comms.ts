@@ -90,7 +90,10 @@ export function commsRoute(method: string, path: string, detail: (id: string) =>
 		const base = detail('t-1');
 		return {
 			...base, id: 't-comms', number: 10407, subject: 'Scanner on floor 2 won’t feed', events: commsEvents(), attachments: [], cc: ['it@acme.example'],
-			children: [], child_count: 0, open_children: 0
+			children: [], child_count: 0, open_children: 0,
+			// Its own workspace, not the printer ticket's (t-1) it starts from.
+			summary: 'Roller ordered from Parts Desk, ships today. Ann scans in reception meanwhile.', approval_state: 'none', links: [], merged: [],
+			tags: [], has_attachments: false
 		};
 	}
 	if (path === '/tickets/t-comms/checklist') return { identity_user: null, items: [] };
