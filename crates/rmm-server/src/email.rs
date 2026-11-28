@@ -1368,7 +1368,7 @@ async fn send(st: &AppState, r: &OutRow) -> Result<(), String> {
         let to = r.to_addrs.first().map(String::as_str).unwrap_or_default();
         let section = too_large_section(st, to, &links).await.map_err(|e| format!("{e:#}"))?;
         if let Some(h) = html.as_mut() {
-            let block = format!("<p style=\"white-space:pre-wrap;font-size:13px\">{}</p>", ammonia::clean_text(section.trim()));
+            let block = format!("<p style=\"white-space:pre-wrap;font-size:13px\">{}</p>", crate::markdown::esc(section.trim()));
             match h.rfind("</div></body>") {
                 Some(i) => h.insert_str(i, &block),
                 None => h.push_str(&block),

@@ -62,6 +62,7 @@ fn safe_link(url: &str) -> bool {
 /// Rendered HTML and the ticket attachments it shows inline (as `cid:att-<id>`).
 pub struct Html {
     pub html: String,
+    #[cfg_attr(not(test), allow(dead_code))] // the sender finds them in the HTML
     pub inline: Vec<Uuid>,
 }
 
@@ -116,8 +117,12 @@ pub fn to_html(md: &str, ticket: Option<Uuid>, base: &str) -> Html {
 
 /// Plain text (an event written before Markdown, or inbound mail) as HTML: escaped, line breaks kept.
 pub fn text_to_html(text: &str) -> String {
-    let esc = ammonia::clean_text(text.trim_end());
-    format!("<p style=\"white-space:pre-wrap\">{}</p>", esc.replace("&#10;", "<br>").replace('\n', "<br>"))
+    format!("<p style=\"white-space:pre-wrap\">{}</p>", esc(text.trim_end()).replace('\n', "<br>"))
+}
+
+/// Escapes text for HTML we write ourselves (the layout).
+pub fn esc(s: &str) -> String {
+    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
 }
 
 /// The allowlist every generated HTML fragment passes.
@@ -576,21 +581,6 @@ fn escape_text(s: &str) -> String {
     out
 }
 
-/// The `cid:` references in converted Markdown, without the scheme.
-pub fn cid_refs(md: &str) -> Vec<String> {
-    let mut out = vec![];
-    let mut rest = md;
-    while let Some(p) = rest.find("](cid:") {
-        let after = &rest[p + 6..];
-        let id: String = after.chars().take_while(|c| *c != ')').collect();
-        if !id.is_empty() && !out.contains(&id) {
-            out.push(id.replace("%20", " "));
-        }
-        rest = after;
-    }
-    out
-}
-
 // ---------------------------------------------------------------------------
 // Signatures and disclaimers
 // ---------------------------------------------------------------------------
@@ -723,7 +713,6 @@ mod tests {
         assert!(md.contains("![screen](cid:image001.png@01D)"), "{md}");
         assert!(!md.contains("alert") && !md.contains("color:red") && !md.contains("javascript"), "{md}");
         assert!(md.contains("bad") && md.contains("2 \\< 3 \\*not bold\\*"), "{md}");
-        assert_eq!(cid_refs(&md), vec!["image001.png@01D".to_string()]);
         // And it renders back without surprises.
         let back = to_html(&md, None, "").html;
         assert!(back.contains("<strong>printer</strong>") && back.contains("<table>"), "{back}");

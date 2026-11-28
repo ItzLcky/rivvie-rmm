@@ -424,7 +424,7 @@ pub fn layout(st: &AppState, subject: String, body_md: &str, f: &Frame<'_>) -> R
     if f.marker.is_some() {
         text.push_str(crate::email::REPLY_MARKER);
         text.push_str("\n\n");
-        html.push_str(&format!("<p style=\"color:#8b949e;font-size:11px;margin:0 0 8px\">{}</p>", ammonia::clean_text(crate::email::REPLY_MARKER)));
+        html.push_str(&format!("<p style=\"color:#8b949e;font-size:11px;margin:0 0 8px\">{}</p>", crate::markdown::esc(crate::email::REPLY_MARKER)));
     }
     html.push_str(&format!("<div style=\"background:#ffffff;border-top:4px solid {accent};border-radius:6px;padding:20px 24px\">"));
     if f.logo {
@@ -444,7 +444,7 @@ pub fn layout(st: &AppState, subject: String, body_md: &str, f: &Frame<'_>) -> R
             html.push_str(&format!(
                 "<p style=\"margin:12px 0 4px;font-size:12px\"><strong>{}</strong> wrote on {when}:</p>\
                  <blockquote style=\"margin:0;padding:0 0 0 12px;border-left:3px solid #d0d7de\">{inner}</blockquote>",
-                ammonia::clean_text(&e.author)
+                crate::markdown::esc(&e.author)
             ));
             let plain = if e.markdown { crate::markdown::to_text(&e.body) } else { e.body.trim().to_string() };
             text.push_str(&format!("\nOn {when}, {} wrote:\n", e.author));
@@ -459,11 +459,11 @@ pub fn layout(st: &AppState, subject: String, body_md: &str, f: &Frame<'_>) -> R
     if let Some((n, subj)) = f.marker {
         let line = format!("Ticket T-{n}: {subj}. Reply to this email to add to it.");
         text.push_str(&format!("\n--\n{line}\n"));
-        html.push_str(&format!("<p style=\"color:#8b949e;font-size:12px;margin:16px 8px 0\">{}</p>", ammonia::clean_text(&line)));
+        html.push_str(&format!("<p style=\"color:#8b949e;font-size:12px;margin:16px 8px 0\">{}</p>", crate::markdown::esc(&line)));
     }
     if let Some(ft) = footer {
         text.push_str(&format!("\n-- \n{ft}\n"));
-        html.push_str(&format!("<p style=\"color:#8b949e;font-size:12px;margin:8px 8px 0;white-space:pre-wrap\">{}</p>", ammonia::clean_text(ft)));
+        html.push_str(&format!("<p style=\"color:#8b949e;font-size:12px;margin:8px 8px 0;white-space:pre-wrap\">{}</p>", crate::markdown::esc(ft)));
     }
     html.push_str("</div></body></html>");
     Rendered { subject, text, html, logo: f.logo }
@@ -527,6 +527,7 @@ impl Audience {
 pub enum Recipient {
     Audience(Audience),
     /// Any address (a vendor, an approver who isn't a contact): gets the client message.
+    #[allow(dead_code)] // for the rules and approvals (T3)
     Address(String),
     /// One technician.
     #[allow(dead_code)] // for the rules and approvals (T3)

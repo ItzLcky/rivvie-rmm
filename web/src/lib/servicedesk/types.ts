@@ -60,3 +60,54 @@ export interface TypeOptions {
 }
 
 export interface TicketTag { id: string; name: string; color: string }
+
+// T1: conversation and email (templates, status mail, blocked senders, the composer).
+
+/** Who an email template is written for: the client side (threaded on the ticket) or one technician. */
+export type TemplateReader = 'client' | 'staff';
+
+export interface EmailTemplate {
+	event: string;
+	label: string;
+	reader: TemplateReader;
+	subject: string;
+	body_md: string;
+	enabled: boolean;
+	/** Edited; false: the built-in wording. */
+	customized: boolean;
+	default_subject: string;
+	default_body: string;
+	/** Variables this template has beyond the common ones. */
+	extra: string[];
+	updated_at: string | null;
+}
+
+export interface EmailOptions {
+	/** Markdown, used when a technician has no signature of their own. */
+	email_signature: string;
+	/** Drop signatures and disclaimers from inbound mail. */
+	email_trim_signatures: boolean;
+	/** Quote the conversation so far under a reply. */
+	email_history: boolean;
+}
+
+export interface EmailSettings {
+	options: EmailOptions;
+	templates: EmailTemplate[];
+	common_vars: string[];
+}
+
+export interface EmailPreview { subject: string; text: string; html: string }
+
+export type StatusAudience = 'contact' | 'cc' | 'owner' | 'resources' | 'team' | 'followers';
+export interface StatusRule { audience: StatusAudience; template_event: string }
+export interface StatusNotifications {
+	board_id: string;
+	board_name: string;
+	statuses: { id: string; name: string; category: StatusCategory; rules: StatusRule[] }[];
+}
+
+export interface BlockedSender { id: string; pattern: string; reason: string; created_by_name: string | null; created_at: string }
+
+/** What `POST /tickets/{id}/events` answers. */
+export interface EventSent { id: number; emailed: boolean; to?: string[]; cc?: string[]; children: number }

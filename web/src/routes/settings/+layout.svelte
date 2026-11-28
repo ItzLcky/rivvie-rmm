@@ -19,6 +19,7 @@
 					...(can('technician') && allowed('desk.manage')
 						? [
 								{ value: '/settings/service-desk', label: 'Service desk' },
+								{ value: '/settings/email', label: 'Email' },
 								{ value: '/settings/sla', label: 'SLAs' }
 							]
 						: []),
@@ -45,6 +46,7 @@
 		{ value: '/settings/notifications', label: 'Notifications' },
 		{ value: '/settings/oncall', label: 'On-call' },
 		{ value: '/settings/service-desk', label: 'Service desk' },
+		{ value: '/settings/email', label: 'Email' },
 		{ value: '/settings/sla', label: 'SLAs' },
 		{ value: '/settings/documentation', label: 'Documentation' },
 		{ value: '/settings/fields', label: 'Fields & tags' },

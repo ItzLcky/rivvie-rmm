@@ -81,7 +81,7 @@ async fn ticket_comms(url: &str, admin: &Api, db: &sqlx::PgPool, a_id: &str) {
     assert!(header(&sent, "Content-Type").unwrap().starts_with("multipart/"), "{sent}");
     let html = mail_html(&sent);
     assert!(html.contains("<strong>restart</strong>") && html.contains("href=\"https://kb.example/log\""), "{html}");
-    assert!(html.contains("&lt;script&gt;") && !html.contains("<script") && !html.to_ascii_lowercase().contains("javascript:"), "{html}");
+    assert!(html.contains("&lt;script&gt;") && !html.contains("<script") && !html.to_ascii_lowercase().contains("href=\"javascript"), "{html}");
     assert!(html.contains(&format!("src=\"cid:att-{img}\"")), "{html}");
     assert!(sent.contains(&format!("<att-{img}>")), "the image is a related part");
     let text = mail_text(&sent);

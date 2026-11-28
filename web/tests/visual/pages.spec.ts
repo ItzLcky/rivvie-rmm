@@ -104,6 +104,7 @@ const pages: [string, string][] = [
 	['tickets-triage', '/tickets?view=triage'],
 	['ticket', '/tickets/t-1'],
 	['ticket-alert', '/tickets/t-2'],
+	['ticket-conversation', '/tickets/t-comms'],
 	['client-tickets', '/clients/c-acme?tab=tickets'],
 	['client-contacts', '/clients/c-acme?tab=contacts'],
 	['client-docs', '/clients/c-acme?tab=docs&doc=d-network'],
@@ -118,6 +119,10 @@ const pages: [string, string][] = [
 	['client-fields', '/clients/c-acme?tab=fields'],
 	['settings-fields', '/settings/fields'],
 	['service-desk', '/settings/service-desk'],
+	['settings-email', '/settings/email'],
+	['settings-email-status', '/settings/email?tab=status'],
+	['settings-email-options', '/settings/email?tab=options'],
+	['settings-email-blocked', '/settings/email?tab=blocked'],
 	['settings-api', '/settings/api-keys'],
 	['settings-webhooks', '/settings/webhooks'],
 	['settings-siem', '/settings/siem'],
@@ -179,6 +184,8 @@ const phone: [string, string][] = [
 	['agent-security-realtime', '/agents/a-6?tab=security'],
 	['tickets', '/tickets'],
 	['ticket', '/tickets/t-1'],
+	['ticket-conversation', '/tickets/t-comms'],
+	['settings-email', '/settings/email'],
 	['policies', '/policies'],
 	['policy-set', '/policies/sets/ps-acme-win'],
 	['policy-set-patching', '/policies/sets/ps-acme-tills?section=patching'],
@@ -632,7 +639,54 @@ for (const theme of ['light', 'dark'] as const) {
 			await page.getByRole('radio', { name: 'Resolution' }).or(page.getByRole('button', { name: 'Resolution', exact: true })).click();
 			await page.getByRole('textbox', { name: 'Resolution' }).fill('Replaced the drum; test page prints clean.');
 			await settle(page);
-			await expect(page.getByRole('form', { name: 'Reply, add a note or resolve' })).toHaveScreenshot(`${theme}-ticket-resolution.png`);
+			await expect(page.getByRole('form', { name: 'Reply, add a note, resolve or email someone' })).toHaveScreenshot(`${theme}-ticket-resolution.png`);
+		});
+
+		// Conversation and email (T1).
+		test('email template editor', async ({ page }) => {
+			await mockApi(page);
+			await page.goto('/settings/email');
+			await settle(page);
+			await page.getByRole('button', { name: 'Edit Reply from a technician' }).click();
+			const dialog = page.getByRole('dialog', { name: 'Reply from a technician' });
+			await dialog.getByRole('button', { name: 'Preview', exact: true }).click();
+			await expect(dialog.getByText('Subject: Update on Printer')).toBeVisible();
+			await settle(page);
+			await expect(page).toHaveScreenshot(`${theme}-email-template.png`);
+			// The preview is a sandboxed frame axe can't enter; the email inside is ours.
+			const r = await new AxeBuilder({ page }).exclude('iframe').withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa']).analyze();
+			expect(r.violations.filter((v) => v.impact === 'serious' || v.impact === 'critical').map((v) => v.id)).toEqual([]);
+		});
+		test('composer mention suggestions', async ({ page }) => {
+			await mockApi(page);
+			await page.goto('/tickets/t-comms');
+			await settle(page);
+			const form = page.getByRole('form', { name: 'Reply, add a note, resolve or email someone' });
+			await form.getByRole('radio', { name: 'Internal note' }).or(form.getByRole('button', { name: 'Internal note', exact: true })).click();
+			await form.getByRole('textbox', { name: 'Note' }).fill('Over to you @Te');
+			await form.getByRole('textbox', { name: 'Note' }).press('End');
+			await expect(form.getByRole('option', { name: 'Terry Tech' })).toBeVisible();
+			await settle(page);
+			await expect(form).toHaveScreenshot(`${theme}-composer-mention.png`);
+			await form.getByRole('textbox', { name: 'Note' }).press('Enter');
+			await expect(form.getByRole('textbox', { name: 'Note' })).toHaveValue('Over to you @Terry Tech ');
+			await form.getByRole('button', { name: 'Preview' }).click();
+			await expect(form.getByLabel('Preview').locator('.mention')).toHaveText('@Terry Tech');
+		});
+		test('composer email someone', async ({ page }) => {
+			await mockApi(page);
+			await page.goto('/tickets/t-comms');
+			await settle(page);
+			const reply = page.getByRole('article', { name: 'Reply from Dana Admin' });
+			await reply.getByRole('button', { name: 'Actions for this entry' }).click();
+			await page.getByRole('menuitem', { name: 'Email this to someone' }).click();
+			const form = page.getByRole('form', { name: 'Reply, add a note, resolve or email someone' });
+			await expect(form.getByText('Quoting')).toBeVisible();
+			await form.getByRole('textbox', { name: 'Send to' }).fill('orders@parts.example,');
+			await form.getByRole('textbox', { name: 'Email' }).fill('Any update on the roller?');
+			await settle(page);
+			await expect(form).toHaveScreenshot(`${theme}-composer-forward.png`);
+			await axe(page);
 		});
 
 		test('report schedule drawer', async ({ page }) => {

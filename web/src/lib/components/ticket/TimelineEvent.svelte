@@ -1,15 +1,37 @@
 <script lang="ts">
-	import { AlarmClock, ArrowRightLeft, BellRing, CircleCheck, Clock, FileText, Frown, GitMerge, Link2, Mail, MonitorUp, Paperclip, Play, Scissors, Smile, SquareTerminal, StickyNote, Timer } from '@lucide/svelte';
+	import {
+		AlarmClock, ArrowRightLeft, BellRing, Ban, CircleCheck, Clock, FileText, Forward, Frown, GitMerge, Link2, Mail, MonitorUp, Paperclip, Pencil, Pin, PinOff, Play,
+		Scissors, Smile, SquareTerminal, StickyNote, Timer, UserPlus
+	} from '@lucide/svelte';
+	import { api } from '#lib/api.js';
 	import { ago, bytes, cx, datetime } from '#lib/format.js';
+	import { clients, loadClients } from '#lib/scope.svelte.js';
 	import { hm } from '#lib/servicedesk/core.svelte.js';
-	import { attachmentHref as href, isImage, priorityOf, sourceLabels, ticketNumber } from '#lib/servicedesk/tickets.svelte.js';
+	import { EDIT_MINUTES, forwardEvent } from '#lib/servicedesk/comms.svelte.js';
+	import { renderTicketMd, splitQuoted } from '#lib/servicedesk/markdown.js';
+	import { attachmentHref as href, isImage, priorityOf, sourceLabels, ticketMeta, ticketNumber } from '#lib/servicedesk/tickets.svelte.js';
+	import { session } from '#lib/session.svelte.js';
+	import { attempt, toast } from '#lib/toast.svelte.js';
 	import type { TicketDetail, TicketEvent } from '#lib/types.js';
 	import Badge from '#lib/ui/Badge.svelte';
-	import IconButton from '#lib/ui/IconButton.svelte';
+	import Button from '#lib/ui/Button.svelte';
+	import Combobox from '#lib/ui/Combobox.svelte';
+	import Field from '#lib/ui/Field.svelte';
+	import Input from '#lib/ui/Input.svelte';
+	import Menu, { type MenuItem } from '#lib/ui/Menu.svelte';
+	import Modal from '#lib/ui/Modal.svelte';
 	import JobBadge from '#lib/components/JobBadge.svelte';
+	import '#lib/docs/doc.css';
+	import '#lib/servicedesk/ticket-md.css';
 
-	/** One timeline entry: a message card (request, reply, note) or a one-line system event. */
-	let { e, t, tech, onsplit }: { e: TicketEvent; t: TicketDetail; tech: boolean; onsplit: (e: TicketEvent) => void } = $props();
+	/**
+	 * One timeline entry: a message card (request, reply, note, resolution, email to a third
+	 * party) or a one-line system event. Markdown entries are rendered; plain ones keep their
+	 * line breaks with quoted mail folded. Technicians get copy link, pin, email to someone,
+	 * edit (their own note, for a while) and split; a triage request offers its sender actions.
+	 * `compact`: shown again in the pinned list.
+	 */
+	let { e, t, tech, onsplit, compact = false }: { e: TicketEvent; t: TicketDetail; tech: boolean; onsplit: (e: TicketEvent) => void; compact?: boolean } = $props();
 
 	const fieldLabels: Record<string, string> = {
 		status: 'status', subject: 'subject', priority: 'priority', assignee: 'assignee', client: 'client', site: 'site',
@@ -33,36 +55,144 @@
 		if (d.field === 'follow_up') return d.to ? `snoozed it until ${show(d.to)}` : 'cleared the snooze';
 		return `changed the ${fieldLabels[d.field] ?? d.field} from ${show(d.from)} to ${show(d.to)}`;
 	}
-	const conversational = (k: string) => k === 'created' || k === 'reply' || k === 'message' || k === 'note' || k === 'resolution';
+	const conversational = (k: string) => k === 'created' || k === 'reply' || k === 'message' || k === 'note' || k === 'resolution' || k === 'forward';
 	const files = $derived(t.attachments.filter((a) => a.event_id === e.id));
+	const markdown = $derived(e.data.format === 'md');
+	const vendor = $derived(e.kind === 'message' && e.data.via === 'forward');
+	const internalCard = $derived(e.kind === 'note' || e.kind === 'forward' || vendor);
+
+	// Names for highlighting @mentions.
+	let names = $state<Record<string, string>>({});
+	$effect(() => {
+		if (Array.isArray(e.data.mentions) && e.data.mentions.length) ticketMeta().then((m) => (names = Object.fromEntries(m.technicians.map((x) => [x.id, x.name]))));
+	});
+	const mentionNames = $derived(Array.isArray(e.data.mentions) ? (e.data.mentions as string[]).map((id) => names[id]).filter(Boolean) : []);
+	const html = $derived(markdown && e.body ? renderTicketMd(e.body, { ticketId: t.id, mentions: mentionNames }) : '');
+	const plain = $derived(!markdown && e.body ? splitQuoted(e.body) : { main: '', quoted: '' });
+	// Images shown in the text aren't listed again below it.
+	const shown = $derived(files.filter((a) => !(markdown && e.body.includes(`/attachments/${a.id}`))));
+
+	// --- actions -------------------------------------------------------------------------------
+	const mine = $derived(e.author_id === session.user?.id);
+	const editable = $derived(tech && mine && e.kind === 'note' && Date.now() - new Date(e.created_at).getTime() < EDIT_MINUTES * 60_000);
+	let editing = $state(false);
+	let draft = $state('');
+	let saving = $state(false);
+	async function saveEdit(ev: SubmitEvent) {
+		ev.preventDefault();
+		saving = true;
+		if (await attempt(() => api.patch(`/tickets/${t.id}/events/${e.id}`, { body: draft }), 'Note updated.')) editing = false;
+		saving = false;
+	}
+	async function copyLink() {
+		const url = `${location.origin}/tickets/${t.id}#event-${e.id}`;
+		try {
+			await navigator.clipboard.writeText(url);
+			toast.success('Link copied.');
+		} catch {
+			toast.error('Couldn’t copy the link.');
+		}
+	}
+	const pinned = $derived(e.data.pinned === true);
+	const pin = () => attempt(() => api.put(`/tickets/${t.id}/events/${e.id}/pin`, { pinned: !pinned }), pinned ? 'Unpinned.' : 'Pinned to the top.');
+	const actions = $derived<MenuItem[]>([
+		{ label: 'Copy link', icon: Link2, onSelect: copyLink },
+		...(tech ? [{ label: pinned ? 'Unpin' : 'Pin to the top', icon: pinned ? PinOff : Pin, onSelect: () => void pin() }] : []),
+		...(tech && e.body && !t.merged_into ? [{ label: 'Email this to someone', icon: Forward, onSelect: () => forwardEvent(e.id) }] : []),
+		...(editable ? [{ label: 'Edit', icon: Pencil, onSelect: () => ((draft = e.body), (editing = true)) }] : []),
+		...(tech && !t.merged_into && e.kind !== 'created' && !compact ? [{ label: 'Split into a new ticket', icon: Scissors, onSelect: () => onsplit(e) }] : [])
+	]);
+
+	// --- triage: the request's sender -------------------------------------------------------------
+	const triage = $derived(tech && e.kind === 'created' && !t.client_id && !!t.requester_email && !compact);
+	const domain = $derived(t.requester_email.split('@')[1] ?? '');
+	const block = (whole: boolean) => attempt(() => api.post(`/tickets/${t.id}/block-sender`, { domain: whole }), whole ? `Mail from @${domain} is blocked.` : `Mail from ${t.requester_email} is blocked.`);
+	let filing = $state(false);
+	let fileClient = $state('');
+	let fileName = $state('');
+	let fileSaving = $state(false);
+	function openFile() {
+		loadClients();
+		fileName = t.requester_name;
+		fileClient = '';
+		filing = true;
+	}
+	async function fileSender(ev: SubmitEvent) {
+		ev.preventDefault();
+		if (!fileClient) return;
+		fileSaving = true;
+		try {
+			const r = await api.post<{ tickets: number }>(`/tickets/${t.id}/file-sender`, { client_id: fileClient, name: fileName });
+			toast.success(r.tickets > 1 ? `Contact added; ${r.tickets} tickets filed under the client.` : 'Contact added and the ticket filed.');
+			filing = false;
+		} catch (err) {
+			toast.error(err);
+		} finally {
+			fileSaving = false;
+		}
+	}
+	const kindLabel = $derived(
+		e.kind === 'note' ? 'Internal note' : e.kind === 'reply' ? 'Reply' : e.kind === 'resolution' ? 'Resolution' : e.kind === 'forward' ? 'Email' : 'Message'
+	);
+	const history = $derived(Array.isArray(e.data.history) ? (e.data.history as { body: string }[]) : []);
 </script>
 
 {#if conversational(e.kind)}
 	<article
 		class={cx(
 			'card overflow-hidden',
-			e.kind === 'note' && 'border-warning/40 bg-warning-soft/40',
+			internalCard && 'border-warning/40 bg-warning-soft/40',
 			e.kind === 'reply' && 'border-accent/30',
 			e.kind === 'resolution' && 'border-success/40'
 		)}
-		aria-label="{e.kind === 'note' ? 'Internal note' : e.kind === 'reply' ? 'Reply' : e.kind === 'resolution' ? 'Resolution' : 'Message'} from {e.author_name}"
+		aria-label="{kindLabel} from {e.author_name}"
 	>
 		<header class="flex flex-wrap items-center gap-x-2 gap-y-1 px-4 pt-3 text-sm">
 			<span class="font-medium">{e.author_name}</span>
 			<span class="text-muted text-xs">
-				{#if e.kind === 'created'}opened the ticket{t.source !== 'dashboard' ? ` via ${sourceLabels[t.source]?.toLowerCase()}` : ''}{:else if e.kind === 'message'}wrote{#if e.data.from}{' by email'}{/if}{:else if e.kind === 'reply'}replied{#if e.data.from_parent}{` on ${ticketNumber(e.data.parent_number as number)}`}{/if}{:else if e.kind === 'resolution'}wrote the resolution{:else}added an internal note{/if}
+				{#if e.kind === 'created'}opened the ticket{t.source !== 'dashboard' ? ` via ${sourceLabels[t.source]?.toLowerCase()}` : ''}{:else if e.kind === 'message'}wrote{#if e.data.from}{' by email'}{/if}{:else if e.kind === 'reply'}replied{#if e.data.from_parent}{` on ${ticketNumber(e.data.parent_number as number)}`}{/if}{:else if e.kind === 'resolution'}wrote the resolution{:else if e.kind === 'forward'}emailed {(e.data.to as string[] | undefined)?.join(', ')}{:else}added an internal note{/if}
 			</span>
 			{#if e.kind === 'note'}<Badge tone="warning" icon={StickyNote}>Internal</Badge>{/if}
+			{#if e.kind === 'forward'}<Badge tone="warning" icon={Forward}>Internal</Badge>{/if}
+			{#if vendor}<Badge tone="warning">Third party, internal</Badge>{/if}
 			{#if e.kind === 'resolution'}<Badge tone="success" icon={CircleCheck}>Resolution</Badge>{#if !e.public}<Badge tone="warning">Internal</Badge>{/if}{/if}
+			{#if pinned && !compact}<Badge tone="neutral" icon={Pin}>Pinned</Badge>{/if}
+			{#if e.data.edited_at}<span class="text-muted text-xs" title="Edited {datetime(String(e.data.edited_at))}">(edited)</span>{/if}
 			<time class="text-muted ml-auto text-xs" datetime={e.created_at} title={datetime(e.created_at)}>{ago(e.created_at)}</time>
-			{#if tech && !t.merged_into && e.kind !== 'created'}
-				<IconButton size="sm" icon={Scissors} label="Split into a new ticket" onclick={() => onsplit(e)} class="-my-1 -mr-2" />
+			{#if !editing}
+				<span class="-my-1 -mr-2"><Menu label="Actions for this entry" items={actions} /></span>
 			{/if}
 		</header>
-		{#if e.body}<div class="px-4 py-2 text-sm break-words whitespace-pre-wrap">{e.body}</div>{:else if e.kind === 'created'}<p class="text-muted px-4 py-2 text-sm">No description.</p>{/if}
-		{#if files.length}
+		{#if editing}
+			<form class="space-y-2 px-4 py-2" onsubmit={saveEdit}>
+				<textarea class="control min-h-24 w-full text-sm" aria-label="Edit note" bind:value={draft}></textarea>
+				<div class="flex justify-end gap-2">
+					<Button size="sm" variant="ghost" onclick={() => (editing = false)}>Cancel</Button>
+					<Button size="sm" variant="primary" type="submit" loading={saving} disabled={!draft.trim()}>Save</Button>
+				</div>
+			</form>
+		{:else if markdown && e.body}
+			<div class={cx('doc-prose ticket-md px-4 py-2 text-sm break-words', compact && 'line-clamp-4')}>{@html html}</div>
+		{:else if e.body}
+			<div class={cx('px-4 py-2 text-sm break-words whitespace-pre-wrap', compact && 'line-clamp-4')}>{plain.main}</div>
+			{#if plain.quoted && !compact}
+				<details class="px-4 pb-2 text-sm">
+					<summary class="text-muted cursor-pointer text-xs">Show quoted text</summary>
+					<div class="text-muted border-border mt-1 border-l-2 pl-3 break-words whitespace-pre-wrap">{plain.quoted}</div>
+				</details>
+			{/if}
+		{:else if e.kind === 'created'}
+			<p class="text-muted px-4 py-2 text-sm">No description.</p>
+		{/if}
+		{#if history.length && !compact && !editing}
+			<details class="px-4 pb-2 text-xs">
+				<summary class="text-muted cursor-pointer">Earlier {history.length === 1 ? 'version' : 'versions'}</summary>
+				{#each history as h, i (i)}<div class="text-muted border-border mt-1 border-l-2 pl-3 whitespace-pre-wrap">{h.body}</div>{/each}
+			</details>
+		{/if}
+		{#if shown.length && !compact}
 			<ul class="flex flex-wrap gap-2 px-4 pb-3">
-				{#each files as a (a.id)}
+				{#each shown as a (a.id)}
 					<li>
 						{#if isImage(a)}
 							<a href={href(t.id, a, true)} target="_blank" rel="noopener" class="border-border block overflow-hidden rounded-md border"><img src={href(t.id, a, true)} alt={a.name} class="h-24 max-w-48 object-cover" loading="lazy" /></a>
@@ -73,19 +203,53 @@
 				{/each}
 			</ul>
 		{/if}
-		{#if e.kind === 'reply'}
+		{#if triage}
+			<div class="flex flex-wrap items-center gap-2 px-4 pb-3">
+				<span class="text-muted text-xs">From {t.requester_email}, not a known contact.</span>
+				<Button size="sm" variant="secondary" icon={UserPlus} onclick={openFile}>File under a client</Button>
+				<Menu
+					label="Block this sender"
+					align="start"
+					items={[
+						{ label: `Block ${t.requester_email}`, onSelect: () => void block(false) },
+						{ label: `Block everyone at ${domain}`, onSelect: () => void block(true) }
+					]}
+				>
+					{#snippet trigger(props)}<Button {...props} size="sm" variant="ghost" icon={Ban}>Block sender</Button>{/snippet}
+				</Menu>
+			</div>
+		{/if}
+		{#if (e.kind === 'reply' || e.kind === 'forward' || (e.kind === 'resolution' && e.public)) && !compact}
 			<footer class="text-muted border-border flex flex-wrap items-center gap-2 border-t px-4 py-1.5 text-xs">
 				<Mail class="size-3.5" aria-hidden="true" />
 				{#if e.email_status}
-					Emailed to {e.email_to?.join(', ')}:
+					Emailed to {e.email_to?.join(', ')}{#if Array.isArray(e.data.cc) && e.data.cc.length}, copied to {(e.data.cc as string[]).join(', ')}{/if}{#if e.data.bcc_resources}, and the resources{/if}:
 					<Badge tone={e.email_status === 'sent' ? 'success' : e.email_status === 'failed' ? 'danger' : 'neutral'}>{e.email_status === 'sent' ? 'Sent' : e.email_status === 'failed' ? 'Not sent' : 'Sending'}</Badge>
 					{#if e.email_error && e.email_status !== 'sent'}<span class="text-danger">{e.email_error}</span>{/if}
+				{:else if e.kind === 'resolution'}
+					Not emailed.
 				{:else}
-					Not emailed: the ticket has no contact address.
+					Not emailed: {e.kind === 'forward' ? 'no mail server' : 'the ticket has no contact address'}.
 				{/if}
 			</footer>
 		{/if}
 	</article>
+	{#if filing}
+		<Modal title="File under a client" description="Adds {t.requester_email} as a contact there and moves their other triage tickets too." onclose={() => (filing = false)}>
+			<form id="file-sender-{e.id}" class="space-y-3" onsubmit={fileSender}>
+				<Field label="Client" id="file-client-{e.id}">
+					<Combobox id="file-client-{e.id}" bind:value={fileClient} items={clients.list.map((c) => ({ value: c.id, label: c.name }))} placeholder="Choose a client" />
+				</Field>
+				<Field label="Contact name" id="file-name-{e.id}">
+					<Input id="file-name-{e.id}" bind:value={fileName} placeholder={t.requester_email} maxlength={200} />
+				</Field>
+			</form>
+			{#snippet footer()}
+				<Button variant="ghost" onclick={() => (filing = false)}>Cancel</Button>
+				<Button variant="primary" type="submit" form="file-sender-{e.id}" loading={fileSaving} disabled={!fileClient}>File</Button>
+			{/snippet}
+		</Modal>
+	{/if}
 {:else}
 	<div class="text-muted flex items-start gap-2 px-1 text-sm [&>svg]:mt-[3px] [&>span]:min-w-0 [&>span]:flex-1">
 		{#if e.kind === 'change'}
