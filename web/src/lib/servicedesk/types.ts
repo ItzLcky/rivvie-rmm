@@ -77,6 +77,8 @@ export interface RuleAction {
 	user_id?: string | null; team_id?: string | null; hours?: number; business?: boolean; tag_ids?: string[]; name?: string; value?: unknown;
 	pool_id?: string; user_ids?: string[]; body?: string; to?: string; address?: string; subject?: string; channel_id?: string; message?: string;
 	policy_id?: string; template_id?: string; subscription_id?: string;
+	/** send_mail: an email template event (`waiting_reminder`…); empty: the subject and body here. */
+	template?: string;
 }
 
 export interface TicketRule {

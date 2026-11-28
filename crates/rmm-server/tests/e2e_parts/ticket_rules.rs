@@ -115,6 +115,7 @@ async fn ticket_rules(url: &str, admin: &Api, db: &sqlx::PgPool, a_id: &str) {
                 "actions": [{ "type": "add_note", "body": "x" }] }), "a bad pattern"),
         (json!({ "name": "x", "trigger": "time", "trigger_config": { "kind": "in_status", "minutes": 0 }, "actions": [{ "type": "add_note", "body": "x" }] }), "no time"),
         (json!({ "name": "x", "trigger": "created", "actions": [{ "type": "explode" }] }), "unknown action"),
+        (json!({ "name": "x", "trigger": "created", "actions": [{ "type": "send_mail", "to": "contact", "template": "nope" }] }), "no such email template"),
     ] {
         let (s, v) = admin.call(reqwest::Method::POST, "/ticket-rules", Some(body)).await;
         assert!(s == StatusCode::BAD_REQUEST || s == StatusCode::UNPROCESSABLE_ENTITY, "{why}: {s} {v}");
@@ -150,7 +151,9 @@ async fn ticket_rules(url: &str, admin: &Api, db: &sqlx::PgPool, a_id: &str) {
     assert_eq!(children["total"], 1, "{children}");
     assert_eq!(children["items"][0]["subject"], format!("Order toner for T-{}", d["number"]));
     assert_eq!(children["items"][0]["source"], "rule");
-    wait_mail(&mail, "the rule's mail", |to, data| to == ["printers@msp.example"] && data.contains("blank pages")).await;
+    // The rule's own wording, through the email layout (HTML and text).
+    let raw = wait_mail(&mail, "the rule's mail", |to, data| to == ["printers@msp.example"] && mail_text(data).contains("blank pages")).await;
+    assert!(raw.contains("text/html") && header(&raw, "Subject").unwrap_or("").contains(&format!("Printer T-{}", d["number"])), "{raw}");
     let tagged: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM ticket_tags WHERE ticket_id = $1::uuid AND tag_id = $2::uuid)")
         .bind(&pid)
         .bind(&tag)
@@ -282,7 +285,7 @@ async fn ticket_rules(url: &str, admin: &Api, db: &sqlx::PgPool, a_id: &str) {
         admin,
         json!({ "name": "Unassigned a minute", "enabled": true, "trigger": "time", "trigger_config": { "kind": "unassigned", "minutes": 1 }, "board_ids": [rb],
                 "conditions": { "match": "all", "items": [{ "field": "subject", "op": "is", "value": "Nobody picked me" }] },
-                "actions": [{ "type": "add_note", "body": "Still unassigned." }, { "type": "send_mail", "to": "address", "address": "dispatch@msp.example", "subject": "Unassigned {{ticket.number}}", "body": "{{ticket.url}}" }] }),
+                "actions": [{ "type": "add_note", "body": "Still unassigned." }, { "type": "send_mail", "to": "address", "address": "dispatch@msp.example", "template": "ticket_created" }] }),
     )
     .await;
     let lonely = new_ticket("Nobody picked me", json!({})).await["id"].as_str().unwrap().to_string();
@@ -290,7 +293,8 @@ async fn ticket_rules(url: &str, admin: &Api, db: &sqlx::PgPool, a_id: &str) {
     sqlx::query("UPDATE tickets SET created_at = now() - interval '5 minutes' WHERE id = $1::uuid").bind(&lonely).execute(db).await.unwrap();
     let still = |d: &Value| events_of(d, "note").iter().filter(|e| e["body"] == "Still unassigned.").count();
     eventually(30, "the time rule", || async { (still(&admin.get(&format!("/tickets/{lonely}")).await) == 1).then_some(()) }).await;
-    wait_mail(&mail, "the time rule's mail", |to, _| to == ["dispatch@msp.example"]).await;
+    // An email template chosen in the rule (here the auto-reply's wording).
+    wait_mail(&mail, "the time rule's templated mail", |to, data| to == ["dispatch@msp.example"] && mail_text(data).contains("opened ticket T-")).await;
     tokio::time::sleep(Duration::from_secs(5)).await;
     assert_eq!(still(&admin.get(&format!("/tickets/{lonely}")).await), 1, "once per clock");
     assert_eq!(still(&admin.get(&format!("/tickets/{fresh}")).await), 0, "its minute isn't up");
@@ -350,7 +354,10 @@ async fn ticket_rules(url: &str, admin: &Api, db: &sqlx::PgPool, a_id: &str) {
     assert_eq!((s, v["field"].as_str()), (StatusCode::BAD_REQUEST, Some("status")), "held for approval: {v}");
     assert!(ann_api.get("/tickets?view=approvals").await["items"].as_array().unwrap().iter().any(|t| t["id"] == ap.as_str()), "Ann's approvals view");
     assert_eq!(ann_api.get("/approvals").await.as_array().unwrap().len(), 1);
-    wait_mail(&mail, "Ann's approval request", |to, data| to == ["rules-ann@e2e.test"] && data.contains("/approve/")).await;
+    wait_mail(&mail, "Ann's approval request (the approval_request template)", |to, data| {
+        to == ["rules-ann@e2e.test"] && mail_text(data).contains("needs your approval") && mail_text(data).contains("/approve/")
+    })
+    .await;
     // Bob isn't the approver (and has no desk.manage).
     let bob_api = Api::new(url);
     bob_api.post("/auth/login", json!({ "email": "rules-bob@e2e.test", "password": "rules-tech-password" })).await;
@@ -360,7 +367,7 @@ async fn ticket_rules(url: &str, admin: &Api, db: &sqlx::PgPool, a_id: &str) {
     assert_eq!(s, StatusCode::FORBIDDEN, "not hers: {v}");
     let chain = ann_api.post(&format!("/tickets/{ap}/approvals/{}", rows[0]["id"].as_str().unwrap()), json!({ "decision": "approve", "comment": "Budget is fine." })).await;
     assert!(chain["approvals"][1]["asked_at"].is_string(), "step two asked: {chain}");
-    let raw = wait_mail(&mail, "the contact's approval request", |to, data| to == ["rules-contact@client-a.example"] && data.contains("/approve/")).await;
+    let raw = wait_mail(&mail, "the contact's approval request", |to, data| to == ["rules-contact@client-a.example"] && mail_text(data).contains("/approve/")).await;
     let token = token_after(&mail_text(&raw), "/approve/");
     assert_eq!(token.len(), 64);
     let page: Value = http.get(format!("{url}/api/approve/{token}")).send().await.unwrap().json().await.unwrap();
@@ -375,7 +382,7 @@ async fn ticket_rules(url: &str, admin: &Api, db: &sqlx::PgPool, a_id: &str) {
     let approvals = events_of(&d, "approval");
     assert!(approvals.iter().any(|e| e["body"].as_str().unwrap().contains("Rules Contact approved step 2")), "{approvals:?}");
     assert_eq!(admin.get(&format!("/tickets/{ap}/approvals")).await["state"], "approved");
-    wait_mail(&mail, "the result to whoever asked", |to, data| to == ["admin@e2e.test"] && data.contains("approved")).await;
+    wait_mail(&mail, "the result to whoever asked (approval_result)", |to, data| to == ["admin@e2e.test"] && mail_text(data).contains("Rules Contact approved ticket")).await;
     // A rejection ends the chain and cancels the rest.
     let rj = new_ticket("Rejected purchase", json!({ "contact_id": contact["id"] })).await["id"].as_str().unwrap().to_string();
     let chain = admin
@@ -461,8 +468,14 @@ async fn ticket_rules(url: &str, admin: &Api, db: &sqlx::PgPool, a_id: &str) {
     let reminders = events_of(&d, "reminder");
     assert!(reminders.iter().any(|e| e["data"]["reason"] == "waiting_client" && e["body"].as_str().unwrap().contains("Reminder 1 of 1")), "{reminders:?}");
     assert!(reminders.iter().any(|e| e["data"]["reason"] == "waiting_closed"), "{reminders:?}");
-    wait_mail(&mail, "the waiting reminder", |to, data| to == ["rules-contact@client-a.example"] && mail_text(data).contains("still waiting")).await;
-    wait_mail(&mail, "the waiting-closed mail", |to, data| to == ["rules-contact@client-a.example"] && mail_text(data).contains("marked it resolved")).await;
+    let to_contact = |to: &[String]| to == ["rules-contact@client-a.example"];
+    wait_mail(&mail, "the waiting reminder (waiting_reminder)", |to, data| to_contact(to) && mail_text(data).contains("waiting for your reply")).await;
+    wait_mail(&mail, "the waiting-closed mail (waiting_closed)", |to, data| to_contact(to) && mail_text(data).contains("we've resolved it")).await;
+    // The board's Resolved status mail isn't sent as well: waiting_closed said it.
+    tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+    let resolved_line = format!("resolved ticket T-{}:", d["number"]);
+    let resolved_mail = mail.lock().unwrap().iter().filter(|(to, raw)| to_contact(to) && mail_text(raw).contains(&resolved_line)).count();
+    assert_eq!(resolved_mail, 0, "no second 'resolved' mail");
     sqlx::query("UPDATE tickets SET resolved_at = now() - interval '2 days' WHERE id = $1::uuid").bind(&normal_id).execute(db).await.unwrap();
     eventually(30, "resolved → closed after the board's day", || async {
         (admin.get(&format!("/tickets/{normal_id}")).await["status_name"] == "Closed").then_some(())

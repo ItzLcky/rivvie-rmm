@@ -31,7 +31,6 @@ use crate::auth::{Role, User};
 use crate::error::{ApiError, ApiResult};
 use crate::sla::Calendar;
 use crate::state::AppState;
-use crate::ticket_mail::{self, Mail};
 use crate::tickets::{self, Author, NewTicket};
 
 pub const TRIGGERS: &[&str] = &["created", "updated", "client_replied", "staff_replied", "email_received", "time", "approval_decided"];
@@ -260,8 +259,19 @@ pub enum Action {
     AddResources { user_ids: Vec<Uuid> },
     AddFollowers { user_ids: Vec<Uuid> },
     AddNote { body: String },
-    /// To `contact`, `owner`, `team` or `address`.
-    SendMail { to: String, #[serde(default)] address: String, subject: String, body: String },
+    /// To `contact`, `owner`, `team` or `address`: one of the email templates (`template`, an
+    /// event such as `waiting_reminder`), or the subject and body written here.
+    SendMail {
+        to: String,
+        #[serde(default)]
+        address: String,
+        #[serde(default)]
+        template: String,
+        #[serde(default)]
+        subject: String,
+        #[serde(default)]
+        body: String,
+    },
     NotifyChannel { channel_id: Uuid, #[serde(default)] message: String },
     PageOncall { policy_id: Uuid },
     /// Adds the template's checklist.
@@ -570,15 +580,19 @@ pub fn validate(trigger: &str, cfg: &Value, conditions: &Group, actions: &[Actio
             Action::AddNote { body } if body.trim().is_empty() || body.chars().count() > 10_000 => {
                 return Err("a note is 1-10,000 characters".into());
             }
-            Action::SendMail { to, address, subject, body } => {
+            Action::SendMail { to, address, template, subject, body } => {
                 if !matches!(to.as_str(), "contact" | "owner" | "team" | "address") {
                     return Err("mail goes to the contact, the owner, the team or an address".into());
                 }
                 if to == "address" && tickets::clean_cc(std::slice::from_ref(address)).map(|v| v.len()) != Ok(1) {
                     return Err("enter the address to mail".into());
                 }
-                if subject.trim().is_empty() || subject.chars().count() > 300 || body.trim().is_empty() || body.chars().count() > 20_000 {
-                    return Err("mail needs a subject (up to 300 characters) and a body".into());
+                if !template.is_empty() {
+                    if crate::email_templates::built_in(template).is_none() {
+                        return Err("pick one of the email templates".into());
+                    }
+                } else if subject.trim().is_empty() || subject.chars().count() > 300 || body.trim().is_empty() || body.chars().count() > 20_000 {
+                    return Err("mail needs a template, or a subject (up to 300 characters) and a body".into());
                 }
             }
             Action::CreateChild { subject, body } if subject.trim().is_empty() || subject.chars().count() > 300 || body.chars().count() > 20_000 => {
@@ -964,7 +978,7 @@ async fn run_trigger(st: &AppState, id: Uuid, trigger: &str, fields: &[String]) 
 
 /// Work that waits for the rule's transaction to commit.
 enum Effect {
-    Mail { to: String, address: String, subject: String, body: String },
+    Mail { to: String, address: String, template: String, subject: String, body: String },
     Page(Uuid),
     Assigned(Uuid),
     Announce(Uuid),
@@ -1020,44 +1034,22 @@ async fn after_commit(st: &AppState, id: Uuid, rule: &str, effects: Vec<Effect>)
     for e in effects {
         let res: anyhow::Result<()> = async {
             match e {
-                Effect::Mail { to, address, subject, body } => {
-                    // Mail to the client is part of the ticket's thread; replies come back to it.
-                    let threaded = to == "contact";
-                    let to: Vec<String> = match to.as_str() {
-                        "contact" => ticket_mail::client_address(st, id).await?.into_iter().collect(),
-                        "owner" => sqlx::query_scalar(
-                            "SELECT u.email FROM tickets t JOIN users u ON u.id = t.assignee_id WHERE t.id = $1 AND NOT u.disabled",
-                        )
-                        .bind(id)
-                        .fetch_all(&st.db)
-                        .await?,
-                        "team" => sqlx::query_scalar(
-                            "SELECT u.email FROM tickets t JOIN team_members m ON m.team_id = t.team_id JOIN users u ON u.id = m.user_id
-                              WHERE t.id = $1 AND NOT u.disabled ORDER BY lower(u.email)",
-                        )
-                        .bind(id)
-                        .fetch_all(&st.db)
-                        .await?,
-                        _ => vec![address],
+                Effect::Mail { to, address, template, subject, body } => {
+                    use crate::email_templates::{self as tpl, Audience, Recipient};
+                    let who = match to.as_str() {
+                        "contact" => Recipient::Audience(Audience::Contact),
+                        "owner" => Recipient::Audience(Audience::Owner),
+                        "team" => Recipient::Audience(Audience::Team),
+                        _ => Recipient::Address(address),
                     };
-                    let vars = ticket_mail::ticket_vars(st, id).await?;
-                    let client: Option<Uuid> =
-                        sqlx::query_scalar("SELECT client_id FROM tickets WHERE id = $1").bind(id).fetch_optional(&st.db).await?.flatten();
-                    // T1: switch to email templates (a rule's "send template" action).
-                    ticket_mail::queue(
-                        st,
-                        Mail {
-                            ticket_id: Some(id),
-                            to,
-                            subject: ticket_mail::render(&subject, &vars),
-                            body: ticket_mail::render(&body, &vars),
-                            purpose: "rule",
-                            event: "rule",
-                            client_id: client,
-                            threaded,
-                        },
-                    )
-                    .await?;
+                    let mut vars = tpl::Vars::new();
+                    vars.insert("rule.name".into(), rule.to_string());
+                    let t = if template.is_empty() {
+                        tpl::Template { event: "rule".into(), subject, body_md: body, enabled: true }
+                    } else {
+                        tpl::load(&st.db, &template).await?.ok_or_else(|| anyhow::anyhow!("no email template {template}"))?
+                    };
+                    tpl::send_template_for_ticket(st, id, &t, &[who], &vars, "rule", None).await?;
                 }
                 Effect::Page(policy) => crate::oncall::trigger_ticket(st, id, policy, None).await?,
                 Effect::Assigned(user) => crate::email::queue_assigned(st, id, user, &format!("Rule {rule}")).await?,
@@ -1157,6 +1149,7 @@ pub fn hosts_named(subject: &str, agents: &[(Uuid, String)]) -> Vec<Uuid> {
 async fn apply_actions(st: &AppState, db: &mut PgConnection, rule: &Rule, id: Uuid, trigger: &str, effects: &mut Vec<Effect>) -> anyhow::Result<Vec<String>> {
     let author = Author::system(&format!("Rule: {}", rule.name));
     let mut did = vec![];
+    let mut mails_contact = false;
     for action in &rule.actions {
         let cur = current(db, id).await?;
         let desc: Option<String> = match action {
@@ -1353,8 +1346,12 @@ async fn apply_actions(st: &AppState, db: &mut PgConnection, rule: &Rule, id: Uu
                 tickets::add_event(db, id, "note", false, &author, body.trim(), json!({ "rule_id": rule.id })).await?;
                 Some("Added a note".into())
             }
-            Action::SendMail { to, address, subject, body } => {
-                effects.push(Effect::Mail { to: to.clone(), address: address.clone(), subject: subject.clone(), body: body.clone() });
+            Action::SendMail { to, address, template, subject, body } => {
+                effects.push(Effect::Mail { to: to.clone(), address: address.clone(), template: template.clone(), subject: subject.clone(), body: body.clone() });
+                if to == "contact" {
+                    // The contact hears from the rule; a status mail owed for this step isn't sent too.
+                    mails_contact = true;
+                }
                 Some(match to.as_str() {
                     "contact" => "Emailed the contact".to_string(),
                     "owner" => "Emailed the owner".to_string(),
@@ -1418,8 +1415,8 @@ async fn apply_actions(st: &AppState, db: &mut PgConnection, rule: &Rule, id: Uu
                         board_id: cur.board_id,
                         type_id: cur.type_id,
                         priority: cur.priority,
-                        subject: ticket_mail::render(subject.trim(), &vars).chars().take(300).collect(),
-                        body: ticket_mail::render(body.trim(), &vars),
+                        subject: crate::api::desk::render(subject.trim(), &vars).chars().take(300).collect(),
+                        body: crate::api::desk::render(body.trim(), &vars),
                         body_public: false,
                         source: "rule",
                         team_id: cur.team_id,
@@ -1483,6 +1480,9 @@ async fn apply_actions(st: &AppState, db: &mut PgConnection, rule: &Rule, id: Uu
                 .await?;
             did.push(d);
         }
+    }
+    if mails_contact {
+        crate::email_templates::status_mail_covered(db, id).await?;
     }
     Ok(did)
 }
@@ -1792,10 +1792,7 @@ pub async fn sweep_time(st: &AppState) -> anyhow::Result<usize> {
 #[derive(sqlx::FromRow)]
 struct Waiting {
     id: Uuid,
-    number: i64,
-    subject: String,
     board_id: Uuid,
-    client_id: Option<Uuid>,
     remind_days: i32,
     reminders: i16,
     reminded: i16,
@@ -1806,7 +1803,7 @@ struct Waiting {
 /// reply moves the ticket out of Waiting, which resets the count.
 pub async fn sweep_waiting(st: &AppState) -> anyhow::Result<usize> {
     let due: Vec<Waiting> = sqlx::query_as(
-        "SELECT t.id, t.number, t.subject, t.board_id, t.client_id, b.waiting_remind_days AS remind_days, b.waiting_reminders AS reminders,
+        "SELECT t.id, t.board_id, b.waiting_remind_days AS remind_days, b.waiting_reminders AS reminders,
                 t.waiting_reminded AS reminded
            FROM tickets t JOIN boards b ON b.id = t.board_id JOIN board_statuses s ON s.id = t.status_id
           WHERE s.category = 'waiting_client' AND t.merged_into IS NULL AND b.waiting_remind_days IS NOT NULL AND t.waiting_since IS NOT NULL
@@ -1818,8 +1815,7 @@ pub async fn sweep_waiting(st: &AppState) -> anyhow::Result<usize> {
     .await?;
     let mut done = 0;
     for w in due {
-        let to = ticket_mail::client_address(st, w.id).await?;
-        let brand = crate::email::brand(st);
+        let to = crate::email_templates::people(st, w.id).await?.contact;
         let mut tx = st.db.begin().await?;
         if w.reminded < w.reminders {
             let n = sqlx::query("UPDATE tickets SET waiting_reminded = waiting_reminded + 1 WHERE id = $1 AND waiting_reminded = $2 AND waiting_since IS NOT NULL")
@@ -1839,32 +1835,17 @@ pub async fn sweep_waiting(st: &AppState) -> anyhow::Result<usize> {
             tickets::add_event(&mut tx, w.id, "reminder", false, &Author::system("Waiting on client"), &body, json!({ "reason": "waiting_client", "reminder": k }))
                 .await?;
             tx.commit().await?;
-            if let Some(a) = to {
-                // T1: switch to email templates (waiting_reminder).
-                ticket_mail::queue(
-                    st,
-                    Mail {
-                        ticket_id: Some(w.id),
-                        to: vec![a],
-                        subject: format!("Re: {} [T-{}]", w.subject, w.number),
-                        body: format!(
-                            "{}\n\nWe're still waiting to hear from you about ticket T-{}: {}.\n\nReply to this email to carry on; we'll pick it up from there.\n\n{brand}\n",
-                            crate::email::REPLY_MARKER,
-                            w.number,
-                            w.subject
-                        ),
-                        purpose: "reminder",
-                        event: "waiting_reminder",
-                        client_id: w.client_id,
-                        threaded: true,
-                    },
-                )
-                .await?;
+            if to.is_some() {
+                waiting_mail(st, w.id, "waiting_reminder").await?;
             }
         } else {
             let Some(resolved) = tickets::status_of(&mut tx, w.board_id, "resolved").await? else { continue };
             let author = Author::system("Waiting on client");
             tickets::set_status(&mut tx, w.id, resolved, &author).await?;
+            if to.is_some() {
+                // The contact gets waiting_closed; the Resolved status mail would say it twice.
+                crate::email_templates::status_mail_covered(&mut tx, w.id).await?;
+            }
             let days = w.remind_days as i64 * (w.reminders as i64 + 1);
             tickets::add_event(
                 &mut tx,
@@ -1877,33 +1858,21 @@ pub async fn sweep_waiting(st: &AppState) -> anyhow::Result<usize> {
             )
             .await?;
             tx.commit().await?;
-            if let Some(a) = to {
-                // T1: switch to email templates (waiting_closed).
-                ticket_mail::queue(
-                    st,
-                    Mail {
-                        ticket_id: Some(w.id),
-                        to: vec![a],
-                        subject: format!("Re: {} [T-{}]", w.subject, w.number),
-                        body: format!(
-                            "{}\n\nWe haven't heard back about ticket T-{}: {}, so we've marked it resolved.\n\nIf you still need help, reply to this email and we'll reopen it.\n\n{brand}\n",
-                            crate::email::REPLY_MARKER,
-                            w.number,
-                            w.subject
-                        ),
-                        purpose: "reminder",
-                        event: "waiting_closed",
-                        client_id: w.client_id,
-                        threaded: true,
-                    },
-                )
-                .await?;
+            if to.is_some() {
+                waiting_mail(st, w.id, "waiting_closed").await?;
             }
         }
         tickets::announce(st, w.id).await;
         done += 1;
     }
     Ok(done)
+}
+
+/// The waiting-on-client template to the contact, threaded on the ticket.
+async fn waiting_mail(st: &AppState, id: Uuid, event: &str) -> anyhow::Result<()> {
+    use crate::email_templates::{self as tpl, Audience, Recipient};
+    tpl::send_for_ticket(st, id, event, &[Recipient::Audience(Audience::Contact)], &tpl::Vars::new(), "reminder", None).await?;
+    Ok(())
 }
 
 /// One pass: time rules, waiting on the client, resolved → closed, recurring tickets, and the
@@ -2037,6 +2006,9 @@ mod tests {
         assert!(ok("created", json!({}), json!({ "items": [] }), json!([{ "type": "set_priority" }])).is_err());
         assert!(ok("created", json!({}), json!({ "items": [] }), json!([{ "type": "send_mail", "to": "address", "address": "x", "subject": "s", "body": "b" }])).is_err());
         assert!(ok("created", json!({}), json!({ "items": [] }), json!([{ "type": "send_mail", "to": "address", "address": "a@b.io", "subject": "s", "body": "b" }])).is_ok());
+        assert!(ok("created", json!({}), json!({ "items": [] }), json!([{ "type": "send_mail", "to": "contact", "template": "waiting_reminder" }])).is_ok());
+        assert!(ok("created", json!({}), json!({ "items": [] }), json!([{ "type": "send_mail", "to": "contact", "template": "nope" }])).is_err());
+        assert!(ok("created", json!({}), json!({ "items": [] }), json!([{ "type": "send_mail", "to": "contact" }])).is_err(), "a template or words");
         // Deeply nested groups are refused.
         let deep = json!({ "items": [{ "items": [{ "items": [{ "items": [] }] }] }] });
         assert!(ok("created", json!({}), deep, note).is_err());

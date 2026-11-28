@@ -18,7 +18,7 @@ mod branding;
 mod channels;
 mod auth;
 mod clients;
-mod desk;
+pub(crate) mod desk;
 mod docs;
 mod email_settings;
 mod downloads;

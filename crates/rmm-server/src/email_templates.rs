@@ -526,11 +526,9 @@ impl Audience {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Recipient {
     Audience(Audience),
-    /// Any address (a vendor, an approver who isn't a contact): gets the client message.
-    #[allow(dead_code)] // for the rules and approvals (T3)
+    /// Any address (a vendor, an approver): gets the client message.
     Address(String),
     /// One technician.
-    #[allow(dead_code)] // for the rules and approvals (T3)
     User(Uuid),
 }
 
@@ -655,6 +653,20 @@ pub async fn send_for_ticket(
     pref: Option<&str>,
 ) -> Result<Vec<Uuid>> {
     let Some(t) = load(&st.db, event).await? else { anyhow::bail!("no template {event}") };
+    send_template_for_ticket(st, ticket_id, &t, to, extra, purpose, pref).await
+}
+
+/// [`send_for_ticket`] with a template in hand: a stored one, or wording a person wrote (a
+/// rule's own mail, event `rule`).
+pub async fn send_template_for_ticket(
+    st: &AppState,
+    ticket_id: Uuid,
+    t: &Template,
+    to: &[Recipient],
+    extra: &Vars,
+    purpose: &str,
+    pref: Option<&str>,
+) -> Result<Vec<Uuid>> {
     if !t.enabled {
         return Ok(vec![]);
     }
@@ -665,12 +677,12 @@ pub async fn send_for_ticket(
     let mut ids = vec![];
     if !p.to.is_empty() {
         let m = crate::email::ClientMail { to: p.to, cc: p.cc, bcc: vec![], event_id: None, purpose, answer: None, history: false };
-        if let Some(id) = crate::email::queue_client_template(st, ticket_id, &t, &vars, m).await? {
+        if let Some(id) = crate::email::queue_client_template(st, ticket_id, t, &vars, m).await? {
             ids.push(id);
         }
     }
     for user in p.staff {
-        if let Some(id) = crate::email::queue_staff_template(st, ticket_id, user, &t, &vars, purpose, pref).await? {
+        if let Some(id) = crate::email::queue_staff_template(st, ticket_id, user, t, &vars, purpose, pref).await? {
             ids.push(id);
         }
     }

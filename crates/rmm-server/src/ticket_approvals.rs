@@ -18,7 +18,7 @@ use uuid::Uuid;
 
 use crate::error::{ApiError, ApiResult};
 use crate::state::AppState;
-use crate::ticket_mail::{self, Mail};
+use crate::email_templates::{self as tpl, Recipient};
 use crate::tickets::{self, Author};
 
 pub const TOKEN_DAYS: i64 = 14;
@@ -210,15 +210,12 @@ async fn ask_next(st: &AppState, ticket_id: Uuid) -> anyhow::Result<()> {
     .bind(step)
     .fetch_all(&st.db)
     .await?;
-    let (number, subject, client): (i64, String, Option<Uuid>) =
-        sqlx::query_as("SELECT number, subject, client_id FROM tickets WHERE id = $1").bind(ticket_id).fetch_one(&st.db).await?;
     let description: String = sqlx::query_scalar(
         "SELECT coalesce((SELECT body FROM ticket_events WHERE ticket_id = $1 AND kind = 'created' AND public ORDER BY id LIMIT 1), '')",
     )
     .bind(ticket_id)
     .fetch_one(&st.db)
     .await?;
-    let brand = crate::email::brand(st);
     for (id, name, email, user) in rows {
         let token = crate::auth::random_token();
         sqlx::query("UPDATE ticket_approvals SET asked_at = now(), token_hash = $2, token_expires_at = $3 WHERE id = $1")
@@ -229,23 +226,13 @@ async fn ask_next(st: &AppState, ticket_id: Uuid) -> anyhow::Result<()> {
             .await?;
         let link = format!("{}/approve/{token}", st.cfg.public_url);
         let summary: String = description.chars().take(2000).collect();
-        // T1: switch to email templates (approval_request).
-        ticket_mail::queue(
-            st,
-            Mail {
-                ticket_id: Some(ticket_id),
-                to: vec![email],
-                subject: format!("Approval needed: {subject} [T-{number}]"),
-                body: format!(
-                    "Hello {name},\n\nYour approval is needed for ticket T-{number}: {subject}\n\n{summary}\n\nApprove: {link}?decision=approve\nReject:  {link}?decision=reject\n\nThe links work once and expire in {TOKEN_DAYS} days.\n\n{brand}\n"
-                ),
-                purpose: "approval",
-                event: "approval_request",
-                client_id: if user.is_some() { None } else { client },
-                threaded: false,
-            },
-        )
-        .await?;
+        let mut vars = tpl::Vars::new();
+        vars.insert("approver.name".into(), name);
+        vars.insert("approval.comment".into(), summary);
+        vars.insert("approval.approve_url".into(), format!("{link}?decision=approve"));
+        vars.insert("approval.reject_url".into(), format!("{link}?decision=reject"));
+        // One message each: every approver has their own links.
+        tpl::send_for_ticket(st, ticket_id, "approval_request", &[Recipient::Address(email)], &vars, "approval", None).await?;
         if let Some(u) = user {
             // Their devices too, like an assignment.
             crate::push::ticket_event(st, u, "ticket_assigned", ticket_id, "approval needed").await;
@@ -325,32 +312,32 @@ pub async fn decide(st: &AppState, approval_id: Uuid, approve: bool, comment: &s
 
 /// The chain finished: tell whoever asked (else the owner).
 async fn tell_result(st: &AppState, ticket_id: Uuid, chain: &str) -> anyhow::Result<()> {
-    let row: Option<(i64, String, Option<String>)> = sqlx::query_as(
-        "SELECT t.number, t.subject,
-                (SELECT u.email FROM users u WHERE NOT u.disabled AND u.id = coalesce(
-                    (SELECT a.requested_by FROM ticket_approvals a WHERE a.ticket_id = t.id AND a.requested_by IS NOT NULL
-                      ORDER BY a.requested_at DESC LIMIT 1), t.assignee_id))
-           FROM tickets t WHERE t.id = $1",
+    let to: Option<Uuid> = sqlx::query_scalar(
+        "SELECT u.id FROM tickets t JOIN users u ON NOT u.disabled AND u.id = coalesce(
+                (SELECT a.requested_by FROM ticket_approvals a WHERE a.ticket_id = t.id AND a.requested_by IS NOT NULL
+                  ORDER BY a.requested_at DESC LIMIT 1), t.assignee_id)
+          WHERE t.id = $1",
     )
     .bind(ticket_id)
     .fetch_optional(&st.db)
     .await?;
-    let Some((number, subject, Some(to))) = row else { return Ok(()) };
-    // T1: switch to email templates (approval_result).
-    ticket_mail::queue(
-        st,
-        Mail {
-            ticket_id: Some(ticket_id),
-            to: vec![to],
-            subject: format!("[{}] T-{number} {chain}: {subject}", crate::email::brand(st)),
-            body: format!("The approval for T-{number}: {subject} was {chain}.\n\n{}/tickets/{ticket_id}\n", st.cfg.public_url),
-            purpose: "approval",
-            event: "approval_result",
-            client_id: None,
-            threaded: false,
-        },
+    let Some(to) = to else { return Ok(()) };
+    // Who decided last, and what they said.
+    let (approver, comment): (String, String) = sqlx::query_as(
+        "SELECT coalesce(nullif(decided_by_name, ''), approver_name), comment FROM ticket_approvals
+          WHERE ticket_id = $1 AND decided_at IS NOT NULL ORDER BY decided_at DESC LIMIT 1",
     )
-    .await?;
+    .bind(ticket_id)
+    .fetch_optional(&st.db)
+    .await?
+    .unwrap_or_default();
+    let result = if chain == "approved" { "Approved" } else { "Rejected" };
+    let mut vars = tpl::Vars::new();
+    vars.insert("approver.name".into(), approver);
+    vars.insert("approval.result".into(), result.into());
+    vars.insert("approval.result_lower".into(), result.to_lowercase());
+    vars.insert("approval.comment".into(), comment);
+    tpl::send_for_ticket(st, ticket_id, "approval_result", &[Recipient::User(to)], &vars, "approval", None).await?;
     Ok(())
 }
 

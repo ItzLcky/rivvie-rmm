@@ -129,10 +129,10 @@ async fn create_ticket(st: &AppState, db: &mut PgConnection, s: &Sched, occurren
     let date = occurrence.unwrap_or_else(Utc::now).with_timezone(&tz).format("%Y-%m-%d").to_string();
     let vars = std::collections::HashMap::from([("date", date)]);
     let pick = |a: &str, b: &str| if a.trim().is_empty() { b.to_string() } else { a.to_string() };
-    let subject = crate::ticket_mail::render(&pick(&s.subject, &t_subject), &vars);
+    let subject = crate::api::desk::render(&pick(&s.subject, &t_subject), &vars);
     let subject = subject.split_whitespace().collect::<Vec<_>>().join(" ");
     let subject: String = if subject.is_empty() { s.name.clone() } else { subject }.chars().take(300).collect();
-    let body = crate::ticket_mail::render(&pick(&s.body, &t_body), &vars);
+    let body = crate::api::desk::render(&pick(&s.body, &t_body), &vars);
     let board = match s.board_id.or(t_board) {
         Some(b) => b,
         None => sqlx::query_scalar("SELECT id FROM boards ORDER BY archived, position, name LIMIT 1")

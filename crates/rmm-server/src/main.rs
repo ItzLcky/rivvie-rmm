@@ -54,7 +54,6 @@ mod storage;
 mod tickets;
 // Ticket rules (T3).
 mod ticket_approvals;
-mod ticket_mail;
 mod ticket_pools;
 mod ticket_recurring;
 mod ticket_rules;

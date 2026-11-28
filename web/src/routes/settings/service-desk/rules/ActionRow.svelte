@@ -28,7 +28,7 @@
 			delete action.step;
 		}
 	}
-	const vars = '{{ticket.number}}, {{ticket.subject}}, {{ticket.url}}, {{ticket.status}}, {{ticket.priority}}, {{client.name}}, {{contact.name}}, {{owner.name}}';
+	const vars = '{{ticket.number}}, {{ticket.subject}}, {{ticket.url}}, {{ticket.status}}, {{ticket.priority}}, {{client.name}}, {{contact.name}}, {{technician.name}}, {{company.name}}';
 </script>
 
 <div class="border-border space-y-2 rounded-md border p-3">
@@ -86,10 +86,15 @@
 				/>
 				{#if action.to === 'address'}<Input type="email" aria-label="Address" placeholder="name@example.com" bind:value={() => action.address ?? '', (v) => (action.address = v)} />{/if}
 			</div>
-			<Field label="Subject" id="{idp}-subject"><Input id="{idp}-subject" maxlength={300} bind:value={() => action.subject ?? '', (v) => (action.subject = v)} /></Field>
-			<Field label="Message" id="{idp}-body" hint="Placeholders: {vars}.">
-				<Textarea id="{idp}-body" rows={4} maxlength={20000} bind:value={() => action.body ?? '', (v) => (action.body = v)} />
+			<Field label="Email" id="{idp}-template" hint="A template from Settings › Email, or a message of your own.">
+				<Select id="{idp}-template" bind:value={() => action.template ?? '', (v) => (action.template = v)} options={[{ value: '', label: 'Write the message here' }, ...lk.emailTemplates.map((t) => ({ value: t.value, label: t.hint ? `${t.label} (${t.hint.toLowerCase()})` : t.label }))]} />
 			</Field>
+			{#if !action.template}
+				<Field label="Subject" id="{idp}-subject"><Input id="{idp}-subject" maxlength={300} bind:value={() => action.subject ?? '', (v) => (action.subject = v)} /></Field>
+				<Field label="Message" id="{idp}-body" hint="Markdown. Placeholders: {vars}.">
+					<Textarea id="{idp}-body" rows={4} maxlength={20000} bind:value={() => action.body ?? '', (v) => (action.body = v)} />
+				</Field>
+			{/if}
 		</div>
 	{:else if action.type === 'notify_channel'}
 		<div class="grid gap-2 sm:grid-cols-2">

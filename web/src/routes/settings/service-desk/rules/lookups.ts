@@ -1,7 +1,7 @@
 import { api } from '#lib/api.js';
 import { categories as statusCategories, priorities, sourceLabels, ticketMeta } from '#lib/servicedesk/tickets.svelte.js';
 import type { ComboItem } from '#lib/ui/Combobox.svelte';
-import type { AssignmentPool, TicketMeta } from '#lib/types.js';
+import type { AssignmentPool, EmailSettings, TicketMeta } from '#lib/types.js';
 
 /** Everything the rule editor offers in its pickers. */
 export interface Lookups {
@@ -19,6 +19,8 @@ export interface Lookups {
 	channels: ComboItem[];
 	policies: ComboItem[];
 	templates: ComboItem[];
+	/** The email templates (Settings › Email), by event. */
+	emailTemplates: ComboItem[];
 	webhooks: ComboItem[];
 	calendars: ComboItem[];
 	priorities: ComboItem[];
@@ -33,7 +35,7 @@ const maybe = <T>(p: Promise<T>, empty: T) => p.catch(() => empty);
 
 export async function loadLookups(): Promise<Lookups> {
 	type Named = { id: string; name: string };
-	const [meta, clients, mailboxes, pools, channels, policies, templates, webhooks, calendars] = await Promise.all([
+	const [meta, clients, mailboxes, pools, channels, policies, templates, webhooks, calendars, email] = await Promise.all([
 		ticketMeta(true),
 		maybe(api.get<Named[]>('/clients'), []),
 		maybe(api.get<(Named & { address: string })[]>('/mailboxes'), []),
@@ -42,7 +44,8 @@ export async function loadLookups(): Promise<Lookups> {
 		maybe(api.get<Named[]>('/oncall/escalation-policies'), []),
 		maybe(api.get<Named[]>('/ticket-templates'), []),
 		maybe(api.get<{ webhooks: Named[] }>('/webhooks'), { webhooks: [] }),
-		maybe(api.get<Named[]>('/sla/calendars'), [])
+		maybe(api.get<Named[]>('/sla/calendars'), []),
+		maybe(api.get<EmailSettings>('/settings/email'), null)
 	]);
 	const cats = meta.categories ?? [];
 	const path = (id: string): string => {
@@ -64,6 +67,7 @@ export async function loadLookups(): Promise<Lookups> {
 		channels: items(channels),
 		policies: items(policies),
 		templates: items(templates),
+		emailTemplates: (email?.templates ?? []).map((t) => ({ value: t.event, label: t.label, hint: t.reader === 'staff' ? 'Staff' : undefined })),
 		webhooks: items(webhooks.webhooks),
 		calendars: items(calendars),
 		priorities: priorities.map((p) => ({ value: String(p.value), label: p.label })),
