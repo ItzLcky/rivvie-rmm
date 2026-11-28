@@ -67,3 +67,7 @@ export function ticketMeta(fresh = false): Promise<TicketMeta> {
 	}
 	return metaPromise;
 }
+
+/** Where a ticket attachment downloads from; `inline` shows images in the page. */
+export const attachmentHref = (ticketId: string, a: { id: string }, inline = false) => `/api/tickets/${ticketId}/attachments/${a.id}${inline ? '?inline=1' : ''}`;
+export const isImage = (a: { content_type: string }) => ['image/png', 'image/jpeg', 'image/gif', 'image/webp'].includes(a.content_type);

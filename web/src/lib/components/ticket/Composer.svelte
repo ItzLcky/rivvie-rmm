@@ -1,0 +1,160 @@
+<script lang="ts">
+	import { Paperclip, Send, StickyNote } from '@lucide/svelte';
+	import { api } from '#lib/api.js';
+	import { cx, oversized } from '#lib/format.js';
+	import { resource } from '#lib/resource.svelte.js';
+	import { can, company, session } from '#lib/session.svelte.js';
+	import { toast } from '#lib/toast.svelte.js';
+	import type { CannedResponse, Priority, StatusCategory, TicketAttachment, TicketDetail } from '#lib/types.js';
+	import Button from '#lib/ui/Button.svelte';
+	import Segmented from '#lib/ui/Segmented.svelte';
+	import Select from '#lib/ui/Select.svelte';
+	import Textarea from '#lib/ui/Textarea.svelte';
+
+	/** Reply to the client or add an internal note, with attachments, canned responses and a status to move to. */
+	let { t, onsent }: { t: TicketDetail; onsent: () => unknown } = $props();
+
+	const canned = resource(() => (can('technician') ? api.get<CannedResponse[]>('/canned-responses') : Promise.resolve([])));
+
+	let mode = $state<'reply' | 'note'>('reply');
+	let body = $state('');
+	let thenStatus = $state('');
+	let files = $state<TicketAttachment[]>([]);
+	let uploading = $state(false);
+	let sending = $state(false);
+	let fileInput = $state<HTMLInputElement | null>(null);
+	/** A macro's other actions, applied when the message goes out. */
+	let macro = $state<{ priority: Priority | null; assign: 'me' | 'none' | null } | null>(null);
+
+	async function insertCanned(cid: string) {
+		if (!cid) return;
+		try {
+			const r = await api.get<{ body: string; kind: 'reply' | 'note'; status_category: StatusCategory | null; priority: Priority | null; assign: 'me' | 'none' | null }>(
+				`/tickets/${t.id}/canned/${cid}`
+			);
+			mode = r.kind;
+			body = body.trim() ? `${body.trimEnd()}\n\n${r.body}` : r.body;
+			const st = r.status_category && t.statuses.find((x) => x.category === r.status_category && x.id !== t.status_id);
+			if (st) thenStatus = st.id;
+			macro = r.priority || r.assign ? { priority: r.priority, assign: r.assign } : null;
+		} catch (err) {
+			toast.error(err);
+		}
+	}
+
+	async function upload(list: FileList | null) {
+		if (!list?.length) return;
+		// Checked here too, so a large file isn't sent only to be refused at the end.
+		const tooBig = oversized(list, company.attachmentMaxMb);
+		if (tooBig) {
+			toast.error(tooBig);
+			if (fileInput) fileInput.value = '';
+			return;
+		}
+		uploading = true;
+		try {
+			const form = new FormData();
+			for (const f of list) form.append('file', f);
+			const r = await fetch(`/api/tickets/${t.id}/attachments`, { method: 'POST', body: form, credentials: 'same-origin' });
+			const data = await r.json().catch(() => null);
+			if (!r.ok) throw new Error(data?.error ?? (r.status === 413 ? `files are limited to ${company.attachmentMaxMb ?? 100} MB each` : r.statusText));
+			files = [...files, ...(data as TicketAttachment[])];
+		} catch (err) {
+			toast.error(err);
+		} finally {
+			uploading = false;
+			if (fileInput) fileInput.value = '';
+		}
+	}
+
+	async function send(e?: Event) {
+		e?.preventDefault();
+		if (!body.trim() && !files.length) return;
+		sending = true;
+		try {
+			const r = await api.post<{ emailed: boolean }>(`/tickets/${t.id}/events`, {
+				kind: mode,
+				body,
+				attachment_ids: files.map((f) => f.id),
+				status_id: thenStatus || null
+			});
+			body = '';
+			files = [];
+			thenStatus = '';
+			if (macro) {
+				const m = macro;
+				macro = null;
+				await api.patch(`/tickets/${t.id}`, {
+					...(m.priority ? { priority: m.priority } : {}),
+					...(m.assign ? { assignee_id: m.assign === 'me' ? session.user!.id : null } : {})
+				});
+			}
+			toast.success(mode === 'note' ? 'Note added.' : r.emailed ? 'Reply sent.' : 'Reply added (not emailed: no address).');
+			await onsent();
+		} catch (err) {
+			toast.error(err);
+		} finally {
+			sending = false;
+		}
+	}
+
+	function keydown(e: KeyboardEvent) {
+		if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') send(e);
+	}
+</script>
+
+<form class="card space-y-3 p-4" onsubmit={send} aria-label="Reply or add a note">
+	<div class="flex flex-wrap items-center justify-between gap-2">
+		<div class="flex flex-wrap items-center gap-2">
+			<Segmented label="Kind" value={mode} onchange={(v) => (mode = v)} options={[{ value: 'reply', label: 'Reply' }, { value: 'note', label: 'Internal note' }]} />
+			{#if canned.data?.length}
+				<Select
+					aria-label="Insert a canned response"
+					class="h-8 w-auto"
+					value=""
+					onchange={(e) => {
+						insertCanned(e.currentTarget.value);
+						e.currentTarget.value = '';
+					}}
+					options={[{ value: '', label: 'Insert response…' }, ...canned.data.map((c) => ({ value: c.id, label: c.name }))]}
+				/>
+			{/if}
+		</div>
+		<span class="text-muted text-xs">
+			{#if mode === 'reply'}{#if t.reply_to}Emailed to {t.reply_to}{:else}<span class="text-warning">No address: recorded, not emailed</span>{/if}{:else}Only your team sees notes{/if}
+		</span>
+	</div>
+	<Textarea
+		aria-label={mode === 'reply' ? 'Reply' : 'Note'}
+		rows={5}
+		bind:value={body}
+		onkeydown={keydown}
+		placeholder={mode === 'reply' ? `Reply to ${t.contact_name ?? (t.requester_name || 'the client')}…` : 'Notes for your team…'}
+		class={cx(mode === 'note' && 'bg-warning-soft/30')}
+	/>
+	{#if files.length}
+		<ul class="flex flex-wrap gap-1.5">
+			{#each files as f (f.id)}
+				<li class="bg-sunken border-border inline-flex h-7 items-center gap-1 rounded-md border pr-1 pl-2 text-xs">
+					<Paperclip class="size-3.5" />{f.name}
+					<button type="button" class="text-muted hover:text-fg rounded px-1" aria-label="Don't attach {f.name}" onclick={() => (files = files.filter((x) => x.id !== f.id))}>×</button>
+				</li>
+			{/each}
+		</ul>
+	{/if}
+	<div class="flex flex-wrap items-center gap-2">
+		<input bind:this={fileInput} type="file" multiple class="sr-only" id="ticket-files" aria-label="Attach files" tabindex="-1" onchange={(e) => upload(e.currentTarget.files)} />
+		<Button size="sm" variant="ghost" icon={Paperclip} loading={uploading} onclick={() => fileInput?.click()}>Attach</Button>
+		<div class="ml-auto flex flex-wrap items-center gap-2">
+			<Select
+				aria-label="Then set status"
+				class="h-8 w-auto"
+				bind:value={thenStatus}
+				options={[{ value: '', label: 'Keep status' }, ...t.statuses.filter((s) => s.id !== t.status_id).map((s) => ({ value: s.id, label: `and set ${s.name}` }))]}
+			/>
+			<Button variant="primary" type="submit" icon={mode === 'reply' ? Send : StickyNote} loading={sending} disabled={!body.trim() && !files.length} title="Ctrl+Enter">
+				{mode === 'reply' ? 'Send reply' : 'Add note'}
+			</Button>
+		</div>
+	</div>
+</form>
