@@ -265,6 +265,7 @@ pub struct Decided {
 pub async fn decide(st: &AppState, approval_id: Uuid, approve: bool, comment: &str, who: &str, by: Option<Uuid>) -> ApiResult<Decided> {
     let comment: String = comment.trim().chars().take(5000).collect();
     let mut tx = st.db.begin().await?;
+    #[allow(clippy::type_complexity)]
     let row: Option<(Uuid, i16, String, Option<Uuid>, String, Option<chrono::DateTime<Utc>>)> = sqlx::query_as(
         "SELECT ticket_id, step, state, contact_id, approver_name, asked_at FROM ticket_approvals WHERE id = $1 FOR UPDATE",
     )

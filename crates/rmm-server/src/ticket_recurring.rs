@@ -116,6 +116,7 @@ pub async fn open(st: &AppState, id: Uuid, scheduled: bool) -> anyhow::Result<Op
 }
 
 async fn create_ticket(st: &AppState, db: &mut PgConnection, s: &Sched, occurrence: Option<DateTime<Utc>>) -> anyhow::Result<(Uuid, i64, Option<Uuid>)> {
+    #[allow(clippy::type_complexity)]
     let template: Option<(String, String, Option<Uuid>, Option<Uuid>, i16, Value)> = match s.template_id {
         Some(t) => sqlx::query_as("SELECT subject, body, board_id, type_id, priority, checklist FROM ticket_templates WHERE id = $1")
             .bind(t)

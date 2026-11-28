@@ -119,6 +119,7 @@ pub async fn decide_approval(
 
 /// `GET /approvals`: what waits for the signed-in person's decision.
 pub async fn my_approvals(State(st): State<Arc<AppState>>, u: User) -> ApiResult<Json<Value>> {
+    #[allow(clippy::type_complexity)]
     let rows: Vec<(Uuid, Uuid, i64, String, Option<String>, i16, Option<DateTime<Utc>>)> = sqlx::query_as(
         "SELECT a.id, t.id, t.number, t.subject, c.name, a.step, a.asked_at
            FROM ticket_approvals a JOIN tickets t ON t.id = a.ticket_id LEFT JOIN clients c ON c.id = t.client_id

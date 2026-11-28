@@ -359,7 +359,7 @@ async fn ticket_rules(url: &str, admin: &Api, db: &sqlx::PgPool, a_id: &str) {
     let (s, v) = ann_api.call(reqwest::Method::POST, &format!("/tickets/{ap}/approvals/{}", rows[1]["id"].as_str().unwrap()), Some(json!({ "decision": "approve" }))).await;
     assert_eq!(s, StatusCode::FORBIDDEN, "not hers: {v}");
     let chain = ann_api.post(&format!("/tickets/{ap}/approvals/{}", rows[0]["id"].as_str().unwrap()), json!({ "decision": "approve", "comment": "Budget is fine." })).await;
-    assert_eq!(chain["approvals"][1]["asked_at"].is_string(), true, "step two asked: {chain}");
+    assert!(chain["approvals"][1]["asked_at"].is_string(), "step two asked: {chain}");
     let raw = wait_mail(&mail, "the contact's approval request", |to, data| to == ["rules-contact@client-a.example"] && data.contains("/approve/")).await;
     let token = token_after(&mail_text(&raw), "/approve/");
     assert_eq!(token.len(), 64);

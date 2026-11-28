@@ -129,6 +129,7 @@ async fn changed_fields(st: &AppState, id: Uuid, since: DateTime<Utc>) -> sqlx::
 
 /// A new ticket: an owner from the board's default pool, and the approval its type asks for.
 async fn on_created(st: &AppState, id: Uuid) -> anyhow::Result<bool> {
+    #[allow(clippy::type_complexity)]
     let row: Option<(Option<Uuid>, Option<Uuid>, Option<Uuid>, bool)> = sqlx::query_as(
         "SELECT b.default_pool_id, t.assignee_id, t.client_id, coalesce(ty.requires_approval, false)
            FROM tickets t JOIN boards b ON b.id = t.board_id LEFT JOIN ticket_types ty ON ty.id = t.type_id WHERE t.id = $1",
@@ -1746,6 +1747,7 @@ pub async fn sweep_time(st: &AppState) -> anyhow::Result<usize> {
                 AND NOT EXISTS (SELECT 1 FROM ticket_rule_fired f WHERE f.rule_id = $2 AND f.ticket_id = x.id AND f.anchor >= x.anchor)
               ORDER BY x.anchor LIMIT 2000"
         );
+        #[allow(clippy::type_complexity)]
         let due: Vec<(Uuid, DateTime<Utc>, DateTime<Utc>, Option<Uuid>)> = sqlx::query_as(AssertSqlSafe(sql))
             .bind(&rule.board_ids)
             .bind(rule.id)
