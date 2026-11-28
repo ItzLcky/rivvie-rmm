@@ -8,6 +8,9 @@
  *   anything else shows its alt text;
  * - `#10423` links to that ticket, and `@Name` of a mentioned technician is highlighted.
  *
+ * With `portal: true` (the client portal, T5) images point at the portal's own attachment
+ * route and neither ticket references nor mentions are marked up.
+ *
  * The output is safe for `{@html}`.
  */
 import MarkdownIt from 'markdown-it';
@@ -36,6 +39,8 @@ export interface RenderEnv {
 	ticketId: string;
 	/** Names of the technicians the entry mentions. */
 	mentions?: string[];
+	/** Rendering for the client portal. */
+	portal?: boolean;
 }
 
 const md = new MarkdownIt({ html: false, linkify: true, breaks: true, typographer: false });
@@ -63,7 +68,8 @@ md.renderer.rules.image = (tokens, idx, options, env, self) => {
 	const ticketId = String((env as RenderEnv | undefined)?.ticketId ?? '');
 	const id = ticketId ? ownAttachment(src, ticketId) : null;
 	if (id) {
-		const href = `/api/tickets/${ticketId}/attachments/${id}?inline=1`;
+		const portal = (env as RenderEnv | undefined)?.portal;
+		const href = portal ? `/api/portal/tickets/${ticketId}/attachments/${id}` : `/api/tickets/${ticketId}/attachments/${id}?inline=1`;
 		return `<a href="${esc(href)}" target="_blank" rel="noopener" class="ticket-md-img"><img src="${esc(href)}" alt="${esc(alt)}" loading="lazy"></a>`;
 	}
 	const url = webUrl(src);
@@ -73,6 +79,7 @@ md.renderer.rules.image = (tokens, idx, options, env, self) => {
 // `#10423` → a link to the ticket; `@Name` of a mentioned technician → highlighted.
 md.core.ruler.after('inline', 'ticket_refs', (state) => {
 	const env = state.env as unknown as RenderEnv;
+	if (env.portal) return;
 	const names = (env.mentions ?? []).filter(Boolean).sort((a, b) => b.length - a.length);
 	const escRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 	const pattern = new RegExp(`(^|[\\s(])(#(\\d{4,9})\\b${names.length ? `|@(${names.map(escRe).join('|')})` : ''})`, 'g');
