@@ -353,5 +353,13 @@ async fn ticketing_core(url: &str, admin: &Api, db: &sqlx::PgPool, a_id: &str, b
     assert!(payload["ticket"]["resources"].is_array() && payload["ticket"]["cc"].is_array(), "{payload}");
     admin.call(reqwest::Method::DELETE, &format!("/webhooks/{}", hook_sub["webhook"]["id"].as_str().unwrap()), None).await;
     admin.call(reqwest::Method::DELETE, &format!("/mailboxes/{}", mb["id"].as_str().unwrap()), None).await;
+    // Later sections see the types as they were.
+    let list: Vec<Value> = types.as_array().unwrap().iter().map(|t| json!({ "id": t["id"], "name": t["name"], "default_board_id": null, "default_priority": null, "description": "" })).collect();
+    admin.put("/ticket-types", json!({ "types": list })).await;
+    // The billing section counts on client A's own contracts only.
+    for c in [&contract, &other_contract] {
+        let (s, v) = admin.call(reqwest::Method::DELETE, &format!("/contracts/{}", c["id"].as_str().unwrap()), None).await;
+        assert!(s.is_success(), "removing the test contract: {v}");
+    }
     println!("ticketing core: ok");
 }
