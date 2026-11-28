@@ -377,7 +377,7 @@ pub async fn forward(State(st): State<Arc<AppState>>, u: User, Path(id): Path<Uu
     }
     tickets::add_follower(&mut tx, id, u.id).await?;
     tx.commit().await?;
-    let emailed = match crate::email::queue_forward(&st, id, event_id, to, cc, &message, u.id, &u.name).await {
+    let emailed = match crate::email::queue_forward(&st, id, event_id, (to, cc), &message, u.id, &u.name).await {
         Ok(m) => m.is_some(),
         Err(e) => {
             tracing::warn!(ticket = %id, "queueing a forward: {e:#}");

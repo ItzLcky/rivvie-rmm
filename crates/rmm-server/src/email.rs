@@ -970,7 +970,10 @@ pub async fn queue_reply(st: &AppState, ticket_id: Uuid, event_id: i64, body: &s
 
 /// Emails the composed text to third parties (a vendor): the `forward` template, tagged with
 /// the ticket so their answer threads back as an internal message.
-pub async fn queue_forward(st: &AppState, ticket_id: Uuid, event_id: i64, to: Vec<String>, cc: Vec<String>, body_md: &str, author_id: Uuid, author: &str) -> Result<Option<Uuid>> {
+/// Who a forward goes to: (To, Cc).
+pub type ForwardTo = (Vec<String>, Vec<String>);
+
+pub async fn queue_forward(st: &AppState, ticket_id: Uuid, event_id: i64, (to, cc): ForwardTo, body_md: &str, author_id: Uuid, author: &str) -> Result<Option<Uuid>> {
     let Some(t) = crate::email_templates::load(&st.db, "forward").await? else { anyhow::bail!("no forward template") };
     let mut vars = crate::email_templates::ticket_vars(st, ticket_id, Some(author)).await?;
     vars.insert("message".into(), body_md.to_string());
