@@ -585,6 +585,56 @@ for (const theme of ['light', 'dark'] as const) {
 			await expect(page).toHaveScreenshot(`${theme}-ticket-doc.png`);
 		});
 
+		// Ticketing core (T0): the category tree, status and type options, the resolution composer.
+		const axe = async (page: import('@playwright/test').Page) => {
+			const r = await new AxeBuilder({ page }).withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa']).analyze();
+			expect(r.violations.filter((v) => v.impact === 'serious' || v.impact === 'critical').map((v) => v.id)).toEqual([]);
+		};
+		test('ticket categories editor', async ({ page }) => {
+			await mockApi(page);
+			await page.goto('/settings/service-desk');
+			await settle(page);
+			await page.locator('section[aria-labelledby="cats-h"]').getByRole('button', { name: 'Edit' }).click();
+			const dialog = page.getByRole('dialog', { name: 'Categories' });
+			await expect(dialog.getByRole('textbox', { name: 'Item name' }).first()).toHaveValue('Toner and drums');
+			await settle(page);
+			await expect(page).toHaveScreenshot(`${theme}-ticket-categories.png`);
+			await axe(page);
+		});
+		test('board status options', async ({ page }) => {
+			await mockApi(page);
+			await page.goto('/settings/service-desk');
+			await settle(page);
+			await page.getByRole('button', { name: 'Edit Service Desk' }).click();
+			const dialog = page.getByRole('dialog', { name: 'Edit Service Desk' });
+			await dialog.getByRole('button', { name: 'Show options for Resolved' }).click();
+			await expect(dialog.getByRole('checkbox', { name: 'Needs a resolution to move here' })).toBeVisible();
+			await settle(page);
+			await expect(page).toHaveScreenshot(`${theme}-board-status-options.png`);
+			await axe(page);
+		});
+		test('ticket types with defaults', async ({ page }) => {
+			await mockApi(page);
+			await page.goto('/settings/service-desk');
+			await settle(page);
+			await page.locator('section[aria-labelledby="types-h"]').getByRole('button', { name: 'Edit' }).click();
+			const dialog = page.getByRole('dialog', { name: 'Ticket types' });
+			await dialog.getByRole('button', { name: 'Show options for Service request' }).click();
+			await expect(dialog.getByRole('checkbox', { name: 'Needs approval' })).toBeVisible();
+			await settle(page);
+			await expect(page).toHaveScreenshot(`${theme}-ticket-types.png`);
+			await axe(page);
+		});
+		test('ticket resolution composer', async ({ page }) => {
+			await mockApi(page);
+			await page.goto('/tickets/t-1');
+			await settle(page);
+			await page.getByRole('radio', { name: 'Resolution' }).or(page.getByRole('button', { name: 'Resolution', exact: true })).click();
+			await page.getByRole('textbox', { name: 'Resolution' }).fill('Replaced the drum; test page prints clean.');
+			await settle(page);
+			await expect(page.getByRole('form', { name: 'Reply, add a note or resolve' })).toHaveScreenshot(`${theme}-ticket-resolution.png`);
+		});
+
 		test('report schedule drawer', async ({ page }) => {
 			await mockApi(page);
 			await page.goto('/reports?tab=scheduled');

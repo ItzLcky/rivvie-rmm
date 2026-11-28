@@ -57,6 +57,8 @@
 //!
 //! `RMM_E2E_ONLY=disk_encryption` and `RMM_E2E_ONLY=local_admin` run only those sections
 //! (BitLocker escrow and local admin rotation, through the agent's fakes).
+//! `RMM_E2E_ONLY=ticketing_core` runs only the ticketing core section (categories, status
+//! behaviour, parent and child tickets, snoozing, resources and followers; after enrollment).
 //! `RMM_E2E_ONLY=tray` runs only the tray app section (the headless `rmm-agent tray` over a1's
 //! real Unix socket).
 //!
@@ -645,6 +647,11 @@ async fn run(server: &mut Server, db: &sqlx::PgPool, dir: &Path) -> Result<(), S
     }
     if std::env::var("RMM_E2E_ONLY").as_deref() == Ok("uptime") {
         uptime(server, &url, &admin, db, dir, &id1, a_id, a_site, b_id).await;
+        a1.kill();
+        return Ok(());
+    }
+    if std::env::var("RMM_E2E_ONLY").as_deref() == Ok("ticketing_core") {
+        ticketing_core(&url, &admin, db, a_id, b_id).await;
         a1.kill();
         return Ok(());
     }
@@ -1283,6 +1290,7 @@ async fn run(server: &mut Server, db: &sqlx::PgPool, dir: &Path) -> Result<(), S
         desktop(&url, &admin, dir, &id1).await;
     }
     tickets(&url, &admin, &id1, a_id, b_id).await;
+    ticketing_core(&url, &admin, db, a_id, b_id).await;
     if all {
         security(&admin, dir, &id1, &id3).await;
         sensor(&url, &admin, db, dir, &id1, a_id, b_id).await;
@@ -3359,6 +3367,10 @@ async fn previous_release_rows(admin: &Api, path: &str) {
     let t = admin.get(&format!("/tickets/{}", s("ticket_id"))).await;
     assert_eq!((t["subject"].as_str(), t["number"].as_i64()), (e["ticket_subject"].as_str(), e["ticket_number"].as_i64()), "{t}");
     assert!(t["agents"].as_array().unwrap().iter().any(|a| a["id"] == e["agent_id"]), "the ticket's linked agent: {t}");
+    // 0053's new columns read back with their defaults on an old ticket.
+    assert_eq!((t["billing"].as_str(), t["reopens"].as_i64(), t["cc"].clone(), t["resolution"].as_str()), (Some("default"), Some(0), json!([]), Some("")), "{t}");
+    assert!(t["category_id"].is_null() && t["parent_id"].is_null() && t["resources"] == json!([]), "{t}");
+    assert!(t["statuses"].as_array().unwrap().iter().any(|s| s["is_default"] == true), "its board has a default status: {t}");
     let found = admin.get(&format!("/search?q={}", url_escape(&s("hostname")))).await;
     assert!(found.to_string().contains(&s("agent_id")), "search finds the old agent: {found}");
     println!("previous release's rows: ok (client, agent with {} metric samples, ticket T-{})", points.as_array().unwrap().len(), e["ticket_number"]);
@@ -9462,3 +9474,4 @@ include!("e2e_parts/identity.rs");
 include!("e2e_parts/device_security.rs");
 include!("e2e_parts/vulnerabilities.rs");
 include!("e2e_parts/tray.rs");
+include!("e2e_parts/ticketing_core.rs");

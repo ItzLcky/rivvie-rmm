@@ -4,6 +4,7 @@
  */
 import type { Page, Route } from '@playwright/test';
 import { readFileSync } from 'node:fs';
+import { coreDetail, coreMeta, coreRoute, coreTicket } from './mocks/core.js';
 
 export const NOW = new Date('2026-06-15T14:30:00Z');
 const ago = (mins: number) => new Date(NOW.getTime() - mins * 60_000).toISOString();
@@ -512,8 +513,8 @@ const boardStatuses = (b: string) =>
 		([name, category], position) => ({ id: `${b}-st-${category}`, name, category, position })
 	);
 const boards = [
-	{ id: 'b-desk', name: 'Service Desk', description: 'Requests and incidents from clients.', position: 0, statuses: boardStatuses('b-desk'), open_tickets: 4 },
-	{ id: 'b-alerts', name: 'Alerts', description: 'Tickets opened by alert policies.', position: 1, statuses: boardStatuses('b-alerts'), open_tickets: 1 }
+	{ id: 'b-desk', name: 'Service Desk', description: 'Requests and incidents from clients.', position: 0, statuses: boardStatuses('b-desk'), open_tickets: 4, default_team_id: null, notify_channel_ids: [] },
+	{ id: 'b-alerts', name: 'Alerts', description: 'Tickets opened by alert policies.', position: 1, statuses: boardStatuses('b-alerts'), open_tickets: 1, default_team_id: null, notify_channel_ids: [] }
 ];
 const ticketTypes = ['Incident', 'Service request', 'Problem', 'Change', 'Alert'].map((name, position) => ({ id: `tt-${position}`, name, position }));
 const contacts = [
@@ -552,7 +553,7 @@ function ticket(i: number, subject: string, clientId: string | null, cat: string
 		contact_email: null, board_id: board.id, board_name: board.name, status_id: st.id, status_name: st.name, status_category: cat, type_id: null, type_name: null,
 		priority: prio, impact: null, urgency: null, source: 'email', assignee_id: null, assignee_name: null, requester_name: '', requester_email: '',
 		created_at: ago(60 * 5 * i), updated_at: ago(17 * i), first_response_at: null, resolved_at: null, closed_at: null, merged_into: null, merged_into_number: null,
-		alert_policy_id: null, alert_reopens: 0, agent_count: 0, ...extra
+		alert_policy_id: null, alert_reopens: 0, agent_count: 0, ...coreTicket(`t-${i}`), ...extra
 	};
 }
 const tickets: T[] = [
@@ -589,7 +590,7 @@ function ticketDetail(t: T) {
 		// Pages linked to the ticket, by title (clientDocs is defined further down).
 		docs: (ticketDocs[t.id] ?? []).map((id) => clientDocs.find((d) => d.id === id)!).sort((x, y) => x.title.localeCompare(y.title))
 			.map((d) => ({ id: d.id, title: d.title, category: d.category, updated_at: d.updated_at, updated_by_name: d.updated_by_name })),
-		statuses: boards.find((b) => b.id === t.board_id)!.statuses, reply_to: (t.contact_email as string) || (t.requester_email as string) || null
+		statuses: boards.find((b) => b.id === t.board_id)!.statuses, reply_to: (t.contact_email as string) || (t.requester_email as string) || null, ...coreDetail(t.id, t.client_id)
 	};
 }
 const mailboxes = [
@@ -1734,6 +1735,7 @@ export async function mockApi(p: Page, opts: { signedIn?: boolean; ssoRequired?:
 			return json(route.request().postDataJSON()?.delivery === 'show' ? { ok: true, delivered: 'shown', password: 'Kq7#vRm2xP9-tLw4' } : { ok: true, delivered: 'vault', item_id: 'v-1' });
 		if (route.request().method() !== 'GET') return json({ ok: true });
 		let m: RegExpMatchArray | null;
+		if (coreRoute(path) !== undefined) return json(coreRoute(path));
 		if (path === '/settings/public') return json({ company_name: 'Northwind IT', ...(opts.branded ? { branding } : {}) });
 		if ((m = path.match(/^\/(?:portal\/|settings\/|clients\/[^/]+\/)?branding\/(logo_light|logo_dark|icon)$/)) && brandImages[m[1]]) {
 			return route.fulfill({ status: 200, contentType: 'image/png', body: brandImages[m[1]] });
@@ -2057,7 +2059,7 @@ export async function mockApi(p: Page, opts: { signedIn?: boolean; ssoRequired?:
 		if (path.match(/^\/agents\/[^/]+\/services$/)) return json({ services, services_at: ago(3), alerting: ['nginx.service'] });
 		if (path.match(/^\/agents\/[^/]+\/log-events$/)) return json(logEvents);
 		if (path === '/tickets/summary') return json({ open: 4, mine: 1, unassigned: 2, triage: 1, waiting: 1, team: 0, breached: 0 });
-		if (path === '/tickets/meta') return json({ boards, types: ticketTypes, technicians: [{ id: 'u-1', name: 'Dana Admin', email: admin.email, client_ids: null }, { id: 'u-2', name: 'Terry Tech', email: 'terry@northwind.example', client_ids: ['c-acme', 'c-globex'] }], teams: [] });
+		if (path === '/tickets/meta') return json({ boards, types: ticketTypes, technicians: [{ id: 'u-1', name: 'Dana Admin', email: admin.email, client_ids: null }, { id: 'u-2', name: 'Terry Tech', email: 'terry@northwind.example', client_ids: ['c-acme', 'c-globex'] }], teams: [], ...coreMeta() });
 		if (path === '/tickets') return json(page(ticketList(q), Number(q.get('limit') ?? 50)));
 		if ((m = path.match(/^\/tickets\/([^/]+)$/))) return json(ticketDetail(tickets.find((t) => t.id === m![1])!));
 		if (path === '/report-schedules') return json(reportSchedules);
