@@ -59,6 +59,8 @@
 //! (BitLocker escrow and local admin rotation, through the agent's fakes).
 //! `RMM_E2E_ONLY=ticketing_core` runs only the ticketing core section (categories, status
 //! behaviour, parent and child tickets, snoozing, resources and followers; after enrollment).
+//! `RMM_E2E_ONLY=ticket_rules` runs only the workflow and automation section (rules, pools,
+//! transitions, approvals, recurring tickets, waiting-on-client reminders; after enrollment).
 //! `RMM_E2E_ONLY=tray` runs only the tray app section (the headless `rmm-agent tray` over a1's
 //! real Unix socket).
 //!
@@ -141,6 +143,7 @@ impl Server {
             .env("RMM_CONTENT_SOAK_MINUTES", "0")
             .env("RMM_DATA_KEY", data_key)
             .env("RMM_SLA_SWEEP_SECS", "2")
+            .env("RMM_RULES_SWEEP_SECS", "2")
             // Small enough to test the limit quickly, over the 8 MB that other requests get.
             .env("RMM_ATTACHMENT_MAX_MB", ATTACHMENT_MAX_MB.to_string())
             .env("RMM_XERO_AUTH_URL", format!("{}/xero/authorize", ACCT_URL.get().map(String::as_str).unwrap_or("http://127.0.0.1:9")))
@@ -652,6 +655,11 @@ async fn run(server: &mut Server, db: &sqlx::PgPool, dir: &Path) -> Result<(), S
     }
     if std::env::var("RMM_E2E_ONLY").as_deref() == Ok("ticketing_core") {
         ticketing_core(&url, &admin, db, a_id, b_id).await;
+        a1.kill();
+        return Ok(());
+    }
+    if std::env::var("RMM_E2E_ONLY").as_deref() == Ok("ticket_rules") {
+        ticket_rules(&url, &admin, db, a_id).await;
         a1.kill();
         return Ok(());
     }
@@ -1291,6 +1299,7 @@ async fn run(server: &mut Server, db: &sqlx::PgPool, dir: &Path) -> Result<(), S
     }
     tickets(&url, &admin, &id1, a_id, b_id).await;
     ticketing_core(&url, &admin, db, a_id, b_id).await;
+    ticket_rules(&url, &admin, db, a_id).await;
     if all {
         security(&admin, dir, &id1, &id3).await;
         sensor(&url, &admin, db, dir, &id1, a_id, b_id).await;
@@ -9475,3 +9484,4 @@ include!("e2e_parts/device_security.rs");
 include!("e2e_parts/vulnerabilities.rs");
 include!("e2e_parts/tray.rs");
 include!("e2e_parts/ticketing_core.rs");
+include!("e2e_parts/ticket_rules.rs");

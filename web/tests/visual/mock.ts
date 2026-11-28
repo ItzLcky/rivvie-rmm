@@ -5,6 +5,7 @@
 import type { Page, Route } from '@playwright/test';
 import { readFileSync } from 'node:fs';
 import { coreDetail, coreMeta, coreRoute, coreTicket } from './mocks/core.js';
+import { rulesRoute } from './mocks/rules.js';
 
 export const NOW = new Date('2026-06-15T14:30:00Z');
 const ago = (mins: number) => new Date(NOW.getTime() - mins * 60_000).toISOString();
@@ -1736,6 +1737,7 @@ export async function mockApi(p: Page, opts: { signedIn?: boolean; ssoRequired?:
 		if (route.request().method() !== 'GET') return json({ ok: true });
 		let m: RegExpMatchArray | null;
 		if (coreRoute(path) !== undefined) return json(coreRoute(path));
+		if (rulesRoute(path, q) !== undefined) return json(rulesRoute(path, q));
 		if (path === '/settings/public') return json({ company_name: 'Northwind IT', ...(opts.branded ? { branding } : {}) });
 		if ((m = path.match(/^\/(?:portal\/|settings\/|clients\/[^/]+\/)?branding\/(logo_light|logo_dark|icon)$/)) && brandImages[m[1]]) {
 			return route.fulfill({ status: 200, contentType: 'image/png', body: brandImages[m[1]] });
