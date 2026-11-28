@@ -271,7 +271,7 @@
 				<h1 class="mt-1 text-2xl font-medium break-words">{t.subject}</h1>
 				<div class="text-muted mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-sm">
 					<StatusBadge category={t.status_category} label={t.portal_label} />
-					<span>Opened <time datetime={t.created_at} title={datetime(t.created_at)}>{ago(t.created_at)}</time>{#if t.contact_name} by {t.contact_name}{/if}</span>
+					<span>Opened <time datetime={t.created_at} title={datetime(t.created_at)}>{ago(t.created_at)}</time>{t.contact_name ? ` by ${t.contact_name}` : ''}</span>
 				</div>
 			</div>
 			<div class="flex flex-wrap gap-2">
@@ -318,7 +318,7 @@
 			<p class="border-warning/40 bg-warning-soft text-warning rounded-md border px-3 py-2 text-sm font-medium">We're waiting for your reply on this request.</p>
 		{/if}
 
-		<div class="grid items-start gap-6 lg:grid-cols-[minmax(0,1fr)_17rem]">
+		<div class="grid grid-cols-[minmax(0,1fr)] items-start gap-6 lg:grid-cols-[minmax(0,1fr)_17rem]">
 		<div class="min-w-0 space-y-6">
 		<section aria-labelledby="conv-h">
 			<h2 id="conv-h" class="sr-only">Conversation</h2>

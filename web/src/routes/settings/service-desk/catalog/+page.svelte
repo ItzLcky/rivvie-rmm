@@ -2,7 +2,7 @@
 	import { ArrowDown, ArrowUp, LayoutGrid, Pencil, Plus, Trash2 } from '@lucide/svelte';
 	import { api } from '#lib/api.js';
 	import { confirmAction } from '#lib/confirm.svelte.js';
-	import { cx, plural } from '#lib/format.js';
+	import { plural } from '#lib/format.js';
 	import type { TicketTemplate } from '#lib/identity.js';
 	import { requestIcon, requestIcons } from '#lib/portal/icons.js';
 	import { resource } from '#lib/resource.svelte.js';
@@ -146,7 +146,7 @@
 					<ul class="divide-border divide-y">
 						{#each list as f, i (f.id)}
 							{@const Icon = requestIcon(f.icon)}
-							<li class={cx('flex items-start gap-3 px-5 py-3 text-sm', !f.enabled && 'opacity-70')}>
+							<li class="flex items-start gap-3 px-5 py-3 text-sm">
 								<span class="bg-accent-soft text-accent mt-0.5 inline-flex size-8 shrink-0 items-center justify-center rounded-md"><Icon class="size-4" /></span>
 								<div class="min-w-0 flex-1 space-y-0.5">
 									<div class="flex flex-wrap items-center gap-2 font-medium">
@@ -154,7 +154,7 @@
 										{#if !f.enabled}<Badge tone="neutral">Hidden</Badge>{/if}
 										{#if f.client_ids.length}<Badge tone="info">{plural(f.client_ids.length, 'client')}</Badge>{/if}
 									</div>
-									<div class="text-muted text-xs">{where(f)} · {plural(f.questions.length, 'question')}{#if f.used} · {plural(f.used, 'request')}{/if}</div>
+									<div class="text-muted text-xs">{[where(f), plural(f.questions.length, 'question'), f.used ? plural(f.used, 'request') : ''].filter(Boolean).join(' · ')}</div>
 									{#if f.description}<div class="text-muted line-clamp-1 text-xs">{f.description}</div>{/if}
 								</div>
 								<Switch label="Show {f.name} in the catalog" checked={f.enabled} onchange={(on) => toggle(f, on)} />

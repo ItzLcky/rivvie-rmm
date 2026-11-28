@@ -70,7 +70,7 @@
 			<Kpi label="Resolution, median" value={m(r.resolution_mins.p50)} note="90% within {m(r.resolution_mins.p90)}" />
 		</div>
 
-		<div class="mt-5 grid gap-5 lg:grid-cols-2">
+		<div class="mt-5 grid grid-cols-[minmax(0,1fr)] gap-5 lg:grid-cols-2">
 			<section class="card p-4" aria-labelledby="pct-h">
 				<h3 id="pct-h" class="panel-title mb-3">Response and resolution times</h3>
 				<table class="table">
@@ -115,7 +115,7 @@
 			</section>
 		</div>
 
-		<div class="mt-5 grid gap-5 lg:grid-cols-2">
+		<div class="mt-5 grid grid-cols-[minmax(0,1fr)] gap-5 lg:grid-cols-2">
 			<section class="card" aria-labelledby="cat-h">{@render head('By category', 'cat-h', 'categories')}{@render breakdown(r.by_category, 'Category', 'by category')}</section>
 			<section class="card" aria-labelledby="type-h">{@render head('By type', 'type-h', 'types')}{@render breakdown(r.by_type, 'Type', 'by type')}</section>
 		</div>
@@ -160,7 +160,7 @@
 			{:else}<p class="text-muted px-4 py-3 text-sm">No tickets with an owner in this period.</p>{/if}
 		</section>
 
-		<div class="mt-5 grid gap-5 lg:grid-cols-2">
+		<div class="mt-5 grid grid-cols-[minmax(0,1fr)] gap-5 lg:grid-cols-2">
 			<section class="card" aria-labelledby="contacts-h">
 				{@render head('Contacts with the most tickets', 'contacts-h', 'contacts')}
 				{#if r.top_contacts.length}

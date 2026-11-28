@@ -69,7 +69,7 @@
 				<Stat label="Waiting on client" icon={Hourglass} value={d.waiting_client} href={list('?view=waiting')} />
 			</section>
 
-			<div class="mt-4 grid items-start gap-4 lg:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
+			<div class="mt-4 grid grid-cols-[minmax(0,1fr)] items-start gap-4 lg:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
 				<section class="card p-4" aria-labelledby="daily-h">
 					<h2 id="daily-h" class="panel-title mb-3">Opened and resolved, last {d.daily.length} days</h2>
 					<DailyChart days={d.daily} height={wall ? 200 : 160} />
@@ -94,7 +94,7 @@
 				</section>
 			</div>
 
-			<div class="mt-4 grid items-start gap-4 lg:grid-cols-3">
+			<div class="mt-4 grid grid-cols-[minmax(0,1fr)] items-start gap-4 lg:grid-cols-3">
 				<section class="card p-4" aria-labelledby="status-h">
 					<h2 id="status-h" class="panel-title mb-3">Open by status</h2>
 					{#if d.by_status.length}
@@ -123,7 +123,7 @@
 								<li>
 									<a href="/tickets/{w.id}" class="hover:bg-hover/60 flex items-center gap-2 px-4 py-2 text-sm">
 										<span class="text-muted font-mono text-xs">{ticketNumber(w.number)}</span>
-										<span class="min-w-0 flex-1 truncate">{w.subject}{#if w.client_name}<span class="text-muted"> · {w.client_name}</span>{/if}</span>
+										<span class="min-w-0 flex-1 truncate">{w.subject}{#if w.client_name}<span class="text-muted">{` · ${w.client_name}`}</span>{/if}</span>
 										<time class="text-muted shrink-0 text-xs tabular" datetime={w.since} title={datetime(w.since)}>{ago(w.since)}</time>
 									</a>
 								</li>
@@ -133,7 +133,7 @@
 				</section>
 			</div>
 
-			<div class="mt-4 grid items-start gap-4 lg:grid-cols-2">
+			<div class="mt-4 grid grid-cols-[minmax(0,1fr)] items-start gap-4 lg:grid-cols-2">
 				<section class="card" aria-labelledby="tech-h">
 					<header class="panel-head"><h2 id="tech-h" class="panel-title">Workload</h2></header>
 					{#if d.technicians.length}

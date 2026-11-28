@@ -68,7 +68,7 @@
 							<h2 id="ap-{a.id}" class="mt-0.5 font-medium break-words">
 								{#if a.can_open}<a class="hover:underline" href="/portal/tickets/{a.ticket_id}">{a.subject}</a>{:else}{a.subject}{/if}
 							</h2>
-							<p class="text-muted mt-1 text-xs">Asked <time datetime={a.asked_at} title={datetime(a.asked_at)}>{ago(a.asked_at)}</time>{#if a.requested_by} by {a.requested_by}{/if}{#if a.step > 1} · step {a.step}{/if}</p>
+							<p class="text-muted mt-1 text-xs">Asked <time datetime={a.asked_at} title={datetime(a.asked_at)}>{ago(a.asked_at)}</time>{a.requested_by ? ` by ${a.requested_by}` : ''}{a.step > 1 ? ` · step ${a.step}` : ''}</p>
 						</header>
 						{#if a.description}
 							<div class="bg-sunken max-h-60 overflow-auto rounded-md px-3 py-2"><Body body={a.description} format={a.format} ticketId={a.ticket_id} class="text-sm" /></div>

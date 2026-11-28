@@ -58,7 +58,7 @@
 						<div class="min-w-0 flex-1">
 							<a class="hover:text-accent block truncate text-sm font-medium" href="/kb/{a.id}" target="_blank" rel="noopener" title={a.title}>{a.title}</a>
 							<p class="text-muted truncate text-xs">
-								{a.category || 'Uncategorised'}{#if a.uses} · used on {plural(a.uses, 'ticket')}{/if}{#if a.used_here} · used here{/if}
+								{[a.category || 'Uncategorised', a.uses ? `used on ${plural(a.uses, 'ticket')}` : '', a.used_here ? 'used here' : ''].filter(Boolean).join(' · ')}
 							</p>
 						</div>
 					</div>

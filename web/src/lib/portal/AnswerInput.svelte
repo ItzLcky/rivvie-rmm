@@ -12,11 +12,12 @@
 		id,
 		kind,
 		options = [],
-		value = $bindable(''),
+		// No fallback: a form binds answers it hasn't been given yet (undefined).
+		value = $bindable(),
 		required = false,
 		label,
 		disabled = false
-	}: { id: string; kind: string; options?: string[]; value?: string; required?: boolean; label: string; disabled?: boolean } = $props();
+	}: { id: string; kind: string; options?: string[]; value?: string | undefined; required?: boolean; label: string; disabled?: boolean } = $props();
 
 	let ticked = $state(value === 'true');
 	$effect(() => {
@@ -27,7 +28,7 @@
 {#if kind === 'long'}
 	<Textarea {id} rows={4} maxlength={20000} bind:value {required} {disabled} />
 {:else if kind === 'select'}
-	<Select {id} bind:value {required} {disabled} class="h-10 sm:max-w-sm" options={[{ value: '', label: required ? 'Choose…' : 'None' }, ...options.map((o) => ({ value: o, label: o }))]} />
+	<Select {id} value={value ?? ''} onchange={(e) => (value = e.currentTarget.value)} {required} {disabled} class="h-10 sm:max-w-sm" options={[{ value: '', label: required ? 'Choose…' : 'None' }, ...options.map((o) => ({ value: o, label: o }))]} />
 {:else if kind === 'checkbox' || kind === 'bool'}
 	<Checkbox {id} bind:checked={ticked} {disabled}>{label}</Checkbox>
 {:else if kind === 'number'}

@@ -41,7 +41,7 @@
 			{#if hover === i}<rect x={x - slot / 2} y={pad.top} width={slot} height={plotH} fill="var(--hover)" opacity="0.6" />{/if}
 			{#if d.opened}<path d={col(x - bar - 1, y(d.opened), bar, plotH + pad.top - y(d.opened))} fill="var(--chart-1)" />{/if}
 			{#if d.resolved}<path d={col(x + 1, y(d.resolved), bar, plotH + pad.top - y(d.resolved))} fill="var(--chart-2)" />{/if}
-			{#if i % labelEvery === 0 || i === days.length - 1}
+			{#if (days.length - 1 - i) % labelEvery === 0}
 				<text {x} y={height - 6} text-anchor="middle" font-size="10" fill="var(--muted)">{short(d.day)}</text>
 			{/if}
 			<!-- The hover target is the whole day, taller and wider than its columns. -->

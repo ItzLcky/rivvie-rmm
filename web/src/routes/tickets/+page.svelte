@@ -277,7 +277,7 @@
 	description={scoped ? `${scoped.name}'s tickets.` : 'Requests from clients by email and the dashboard, and tickets opened by alert policies.'}
 	menu={can('technician') ? [{ label: 'Export the list as CSV', icon: Download, onSelect: () => attempt(() => exportCsv({ query: qs({ ...params, sort: sort.key, dir: sort.dir }) })) }] : undefined}
 >
-	{#snippet actions()}{#if can('technician')}<span class="hidden sm:contents"><Button variant="secondary" icon={Gauge} href={withClient('/tickets/dashboard')}>Dashboard</Button></span><Button variant="secondary" icon={Repeat} href="/tickets/recurring">Recurring</Button><Button variant="primary" icon={Plus} onclick={() => (creating = true)}>New ticket</Button>{/if}{/snippet}
+	{#snippet actions()}{#if can('technician')}<span class="hidden sm:inline-flex"><Button variant="secondary" icon={Gauge} href={withClient('/tickets/dashboard')}>Dashboard</Button></span><Button variant="secondary" icon={Repeat} href="/tickets/recurring">Recurring</Button><Button variant="primary" icon={Plus} onclick={() => (creating = true)}>New ticket</Button>{/if}{/snippet}
 </PageHeader>
 
 {#snippet groupHeader(value: string)}

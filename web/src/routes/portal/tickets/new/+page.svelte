@@ -168,7 +168,7 @@
 			</li>
 		</ul>
 	{:else}
-		<div class="grid items-start gap-6 lg:grid-cols-[minmax(0,1fr)_16rem]">
+		<div class="grid grid-cols-[minmax(0,1fr)] items-start gap-6 lg:grid-cols-[minmax(0,1fr)_16rem]">
 			<form class="card space-y-5 p-4 sm:p-6" onsubmit={submit}>
 				<Field label="Subject" id="subject" required={!chosen} hint={chosen ? `Leave it empty to use “${chosen.name}”.` : 'A short summary, like “Printer on the 2nd floor won\'t print”.'}>
 					<Input id="subject" required={!chosen} maxlength={300} bind:value={subject} class="h-10" placeholder={chosen?.name ?? ''} />
