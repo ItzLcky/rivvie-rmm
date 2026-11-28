@@ -3,6 +3,7 @@
 //!
 //! HTTP handlers live in `api::tickets`; email in [`crate::email`].
 
+use chrono::{DateTime, Utc};
 use serde_json::{Value, json};
 use sqlx::{PgConnection, PgPool};
 use tracing::{info, warn};
@@ -114,30 +115,36 @@ pub async fn status_of(db: &mut PgConnection, board_id: Uuid, category: &str) ->
 /// `closed_at` in step with the category, and records the change. Returns false when it was
 /// already there.
 pub async fn set_status(db: &mut PgConnection, ticket_id: Uuid, status_id: Uuid, author: &Author) -> sqlx::Result<bool> {
-    let old: Option<(Uuid, String, String)> = sqlx::query_as(
-        "SELECT t.status_id, s.name, s.category FROM tickets t JOIN board_statuses s ON s.id = t.status_id WHERE t.id = $1 FOR UPDATE OF t",
+    let old: Option<(Uuid, String, String, bool)> = sqlx::query_as(
+        "SELECT t.status_id, s.name, s.category, s.sla_pause FROM tickets t JOIN board_statuses s ON s.id = t.status_id
+          WHERE t.id = $1 FOR UPDATE OF t",
     )
     .bind(ticket_id)
     .fetch_optional(&mut *db)
     .await?;
-    let Some((old_id, old_name, old_category)) = old else { return Ok(false) };
+    let Some((old_id, old_name, old_category, old_pause)) = old else { return Ok(false) };
     if old_id == status_id {
         return Ok(false);
     }
-    let (new_name, category): (String, String) =
-        sqlx::query_as("SELECT name, category FROM board_statuses WHERE id = $1").bind(status_id).fetch_one(&mut *db).await?;
+    let (new_name, category, pause): (String, String, bool) =
+        sqlx::query_as("SELECT name, category, sla_pause FROM board_statuses WHERE id = $1").bind(status_id).fetch_one(&mut *db).await?;
+    let reopened = DONE.contains(&old_category.as_str()) && !DONE.contains(&category.as_str());
     sqlx::query(
         "UPDATE tickets SET status_id = $2,
                 resolved_at = CASE WHEN $3 IN ('resolved', 'closed') THEN coalesce(resolved_at, now()) END,
-                closed_at = CASE WHEN $3 = 'closed' THEN coalesce(closed_at, now()) END
+                closed_at = CASE WHEN $3 = 'closed' THEN coalesce(closed_at, now()) END,
+                reopens = reopens + CASE WHEN $4 THEN 1 ELSE 0 END,
+                waiting_since = CASE WHEN $3 = 'waiting_client' THEN coalesce(waiting_since, now()) END,
+                waiting_reminded = CASE WHEN $3 = 'waiting_client' THEN waiting_reminded ELSE 0 END
           WHERE id = $1",
     )
     .bind(ticket_id)
     .bind(status_id)
     .bind(&category)
+    .bind(reopened)
     .execute(&mut *db)
     .await?;
-    crate::sla::status_changed(db, ticket_id, &old_category, &category).await?;
+    crate::sla::status_changed(db, ticket_id, old_pause, pause).await?;
     add_event(
         db,
         ticket_id,
@@ -149,6 +156,146 @@ pub async fn set_status(db: &mut PgConnection, ticket_id: Uuid, status_id: Uuid,
     )
     .await?;
     Ok(true)
+}
+
+/// Why the ticket can't move into `status_id` yet: the status asks for a resolution or logged
+/// time the ticket doesn't have. People are held to this; automation isn't.
+pub async fn status_gate(db: &mut PgConnection, ticket_id: Uuid, status_id: Uuid) -> sqlx::Result<Option<(&'static str, &'static str)>> {
+    let (need_resolution, need_time, has_resolution, has_time): (bool, bool, bool, bool) = sqlx::query_as(
+        "SELECT s.require_resolution, s.require_time, t.resolution <> '',
+                EXISTS (SELECT 1 FROM time_entries e WHERE e.ticket_id = t.id)
+           FROM tickets t, board_statuses s WHERE t.id = $1 AND s.id = $2",
+    )
+    .bind(ticket_id)
+    .bind(status_id)
+    .fetch_one(&mut *db)
+    .await?;
+    Ok(if need_resolution && !has_resolution {
+        Some(("resolution", "write a resolution before moving the ticket to this status"))
+    } else if need_time && !has_time {
+        Some(("time", "log time on the ticket before moving it to this status"))
+    } else {
+        None
+    })
+}
+
+/// The status new tickets on the board start in: the one marked default, else the first New.
+pub async fn default_status(db: &mut PgConnection, board_id: Uuid) -> sqlx::Result<Option<Uuid>> {
+    let d: Option<Uuid> = sqlx::query_scalar("SELECT id FROM board_statuses WHERE board_id = $1 AND is_default")
+        .bind(board_id)
+        .fetch_optional(&mut *db)
+        .await?;
+    match d {
+        Some(d) => Ok(Some(d)),
+        None => status_of(db, board_id, "new").await,
+    }
+}
+
+/// Cleans a CC list: trimmed, lowercased, deduplicated, each a plain address, at most 20.
+pub fn clean_cc(list: &[String]) -> Result<Vec<String>, String> {
+    let mut out: Vec<String> = vec![];
+    for a in list {
+        let a = a.trim().trim_start_matches('<').trim_end_matches('>').to_ascii_lowercase();
+        if a.is_empty() {
+            continue;
+        }
+        if !valid_address(&a) {
+            return Err(format!("{a} isn't an email address"));
+        }
+        if !out.contains(&a) {
+            out.push(a);
+        }
+    }
+    if out.len() > MAX_CC {
+        return Err(format!("at most {MAX_CC} CC addresses"));
+    }
+    Ok(out)
+}
+
+/// At most this many CC addresses on a ticket.
+pub const MAX_CC: usize = 20;
+
+fn valid_address(a: &str) -> bool {
+    let Some((local, domain)) = a.split_once('@') else { return false };
+    !local.is_empty()
+        && local.len() <= 64
+        && domain.len() <= 253
+        && domain.contains('.')
+        && !domain.starts_with('.')
+        && !domain.ends_with('.')
+        && !a.chars().any(|c| c.is_whitespace() || c.is_control() || matches!(c, ',' | ';' | '<' | '>' | '"' | '(' | ')'))
+        && !domain.contains('@')
+}
+
+/// Adds inbound mail's Cc addresses to the ticket's CC list, leaving out our own mailboxes and
+/// sender, the contact's address and anything that doesn't parse. Stops at the limit.
+pub async fn merge_cc(db: &mut PgConnection, ticket_id: Uuid, addrs: &[String], skip: &[String]) -> sqlx::Result<()> {
+    let own: Vec<String> = sqlx::query_scalar("SELECT lower(address) FROM mailboxes").fetch_all(&mut *db).await?;
+    let (mut cc, contact): (Vec<String>, Option<String>) = sqlx::query_as(
+        "SELECT t.cc, lower(co.email) FROM tickets t LEFT JOIN contacts co ON co.id = t.contact_id WHERE t.id = $1",
+    )
+    .bind(ticket_id)
+    .fetch_one(&mut *db)
+    .await?;
+    let before = cc.len();
+    for a in addrs {
+        let a = a.trim().to_ascii_lowercase();
+        if cc.len() >= MAX_CC {
+            break;
+        }
+        if !valid_address(&a) || cc.contains(&a) || own.contains(&a) || skip.contains(&a) || contact.as_deref() == Some(a.as_str()) {
+            continue;
+        }
+        cc.push(a);
+    }
+    if cc.len() != before {
+        sqlx::query("UPDATE tickets SET cc = $2 WHERE id = $1").bind(ticket_id).bind(&cc).execute(&mut *db).await?;
+    }
+    Ok(())
+}
+
+/// Makes a technician a follower (replying or being mentioned does), unless they own the ticket.
+pub async fn add_follower(db: &mut PgConnection, ticket_id: Uuid, user_id: Uuid) -> sqlx::Result<()> {
+    sqlx::query(
+        "INSERT INTO ticket_followers (ticket_id, user_id)
+         SELECT $1, $2 WHERE NOT EXISTS (SELECT 1 FROM tickets WHERE id = $1 AND assignee_id = $2)
+         ON CONFLICT DO NOTHING",
+    )
+    .bind(ticket_id)
+    .bind(user_id)
+    .execute(&mut *db)
+    .await?;
+    Ok(())
+}
+
+/// A client wrote: a snoozed ticket wakes at once.
+pub async fn client_wrote(db: &mut PgConnection, ticket_id: Uuid) -> sqlx::Result<()> {
+    sqlx::query("UPDATE tickets SET follow_up_at = NULL WHERE id = $1 AND follow_up_at IS NOT NULL").bind(ticket_id).execute(&mut *db).await?;
+    Ok(())
+}
+
+/// Snoozed tickets whose follow-up time has come: clear it, note it on the timeline and tell
+/// the owner. Returns how many woke.
+pub async fn follow_ups_due(st: &AppState) -> sqlx::Result<usize> {
+    let due: Vec<(Uuid, Option<Uuid>)> = sqlx::query_as(
+        "UPDATE tickets SET follow_up_at = NULL
+          WHERE id IN (SELECT id FROM tickets WHERE follow_up_at <= now() ORDER BY follow_up_at LIMIT 200 FOR UPDATE SKIP LOCKED)
+          RETURNING id, assignee_id",
+    )
+    .fetch_all(&st.db)
+    .await?;
+    for (id, owner) in &due {
+        let mut conn = st.db.acquire().await?;
+        add_event(&mut conn, *id, "reminder", false, &Author::system("Follow-up"), "Follow-up due.", json!({ "reason": "follow_up" })).await?;
+        drop(conn);
+        if let Some(o) = owner
+            && let Err(e) = crate::email::queue_follow_up(st, *id, *o).await
+        {
+            warn!(ticket = %id, "queueing follow-up reminder: {e:#}");
+        }
+        announce(st, *id).await;
+    }
+    Ok(due.len())
 }
 
 /// A ticket to open. Everything but the subject and board is optional.
@@ -179,6 +326,19 @@ pub struct NewTicket {
     /// (policy, agent, key) of the alert that filed it; no agent for an alert without one.
     pub alert: Option<(Uuid, Option<Uuid>, String)>,
     pub agent_ids: Vec<Uuid>,
+    pub category_id: Option<Uuid>,
+    /// One level: the parent must not be a child itself (callers check).
+    pub parent_id: Option<Uuid>,
+    pub due_at: Option<DateTime<Utc>>,
+    pub follow_up_at: Option<DateTime<Utc>>,
+    pub estimated_minutes: Option<i32>,
+    pub contract_id: Option<Uuid>,
+    /// None: `default`.
+    pub billing: Option<String>,
+    /// Already cleaned ([`clean_cc`]).
+    pub cc: Vec<String>,
+    /// Technicians working it besides the assignee.
+    pub resource_ids: Vec<Uuid>,
 }
 
 pub struct Created {
@@ -188,9 +348,9 @@ pub struct Created {
     pub event_id: i64,
 }
 
-/// Inserts the ticket in its board's first `new` status, with its first event and agent links.
+/// Inserts the ticket in its board's default status, with its first event and agent links.
 pub async fn create(db: &mut PgConnection, t: NewTicket) -> sqlx::Result<Created> {
-    let status = status_of(db, t.board_id, "new").await?.ok_or(sqlx::Error::RowNotFound)?;
+    let status = default_status(db, t.board_id).await?.ok_or(sqlx::Error::RowNotFound)?;
     let id = Uuid::new_v4();
     let (alert_policy, alert_agent, alert_key) = match &t.alert {
         Some((p, a, k)) => (Some(*p), *a, Some(k.as_str())),
@@ -199,10 +359,11 @@ pub async fn create(db: &mut PgConnection, t: NewTicket) -> sqlx::Result<Created
     let number: i64 = sqlx::query_scalar(
         "INSERT INTO tickets (id, client_id, site_id, contact_id, board_id, status_id, type_id, priority, impact, urgency, subject,
                               source, assignee_id, requester_name, requester_email, mailbox_id, created_by, touched_at,
-                              alert_policy_id, alert_agent_id, alert_key, team_id)
+                              alert_policy_id, alert_agent_id, alert_key, team_id, category_id, parent_id, due_at, follow_up_at,
+                              estimated_minutes, contract_id, billing, cc)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17,
                  CASE WHEN $17::uuid IS NULL THEN NULL ELSE now() END, $18, $19, $20,
-                 coalesce($21, (SELECT default_team_id FROM boards WHERE id = $5)))
+                 coalesce($21, (SELECT default_team_id FROM boards WHERE id = $5)), $22, $23, $24, $25, $26, $27, coalesce($28, 'default'), $29)
          RETURNING number",
     )
     .bind(id)
@@ -226,6 +387,14 @@ pub async fn create(db: &mut PgConnection, t: NewTicket) -> sqlx::Result<Created
     .bind(alert_agent)
     .bind(alert_key)
     .bind(t.team_id)
+    .bind(t.category_id)
+    .bind(t.parent_id)
+    .bind(t.due_at)
+    .bind(t.follow_up_at)
+    .bind(t.estimated_minutes)
+    .bind(t.contract_id)
+    .bind(&t.billing)
+    .bind(&t.cc)
     .fetch_one(&mut *db)
     .await?;
     let event_id = add_event(db, id, "created", t.body_public, &t.author, &t.body, json!({ "source": t.source })).await?;
@@ -233,6 +402,14 @@ pub async fn create(db: &mut PgConnection, t: NewTicket) -> sqlx::Result<Created
         sqlx::query("INSERT INTO ticket_agents (ticket_id, agent_id, added_by) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING")
             .bind(id)
             .bind(agent)
+            .bind(t.created_by)
+            .execute(&mut *db)
+            .await?;
+    }
+    for user in &t.resource_ids {
+        sqlx::query("INSERT INTO ticket_assignees (ticket_id, user_id, added_by) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING")
+            .bind(id)
+            .bind(user)
             .bind(t.created_by)
             .execute(&mut *db)
             .await?;
@@ -603,6 +780,18 @@ mod tests {
         assert_eq!(matrix_priority(1, 3), 3);
         assert_eq!(matrix_priority(3, 3), 4);
         assert_eq!(matrix_priority(2, 3), 4);
+    }
+
+    #[test]
+    fn cc_lists() {
+        let l = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(clean_cc(&l(&[" A@Example.com ", "a@example.com", "", "<b@x.io>"])).unwrap(), ["a@example.com", "b@x.io"]);
+        assert!(clean_cc(&l(&["not an address"])).is_err());
+        assert!(clean_cc(&l(&["a@localhost"])).is_err());
+        assert!(clean_cc(&l(&["a,b@x.io"])).is_err());
+        let many: Vec<String> = (0..21).map(|i| format!("u{i}@x.io")).collect();
+        assert!(clean_cc(&many).is_err());
+        assert_eq!(clean_cc(&many[..20]).unwrap().len(), 20);
     }
 
     #[test]

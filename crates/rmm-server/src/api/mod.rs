@@ -53,6 +53,7 @@ mod sso;
 pub(crate) mod sla;
 pub(crate) mod tickets;
 mod tags;
+mod ticket_categories;
 mod ticket_templates;
 mod uptime;
 mod time;
@@ -346,6 +347,11 @@ pub fn router(attachment_max: u64) -> Router<Arc<AppState>> {
         .route("/mailboxes/{id}/rotate-token", post(servicedesk::rotate_mailbox_token))
         .route("/inbound/email/{token}", post(servicedesk::inbound))
         .route("/tickets/{id}/split", post(tickets::split))
+        // Ticketing core (T0): resources, followers, categories.
+        .route("/tickets/{id}/assignees", put(tickets::put_assignees))
+        .route("/tickets/{id}/followers", put(tickets::put_followers))
+        .route("/tickets/{id}/follow", post(tickets::follow).delete(tickets::unfollow))
+        .route("/ticket-categories", get(ticket_categories::list).put(ticket_categories::save))
         .route("/tickets/{id}/canned/{cid}", get(desk::render_canned))
         .route("/teams", get(desk::list_teams).post(desk::create_team))
         .route("/teams/{id}", axum::routing::put(desk::update_team).delete(desk::remove_team))

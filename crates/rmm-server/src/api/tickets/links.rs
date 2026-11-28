@@ -219,6 +219,32 @@ pub async fn merge(State(st): State<Arc<AppState>>, u: User, Path(id): Path<Uuid
     .execute(&mut *tx)
     .await?;
     sqlx::query("DELETE FROM ticket_docs WHERE ticket_id = $1").bind(id).execute(&mut *tx).await?;
+    // Children move to the survivor (or, when the survivor is a child itself, to its parent:
+    // tickets nest one level). A survivor that was this ticket's child stops being one.
+    sqlx::query("UPDATE tickets SET parent_id = NULL WHERE id = $2 AND parent_id = $1").bind(id).bind(b.into).execute(&mut *tx).await?;
+    sqlx::query("UPDATE tickets SET parent_id = coalesce((SELECT parent_id FROM tickets WHERE id = $2), $2) WHERE parent_id = $1 AND id <> $2")
+        .bind(id)
+        .bind(b.into)
+        .execute(&mut *tx)
+        .await?;
+    for table in ["ticket_assignees", "ticket_followers"] {
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "INSERT INTO {table} (ticket_id, user_id) SELECT $2, user_id FROM {table} WHERE ticket_id = $1
+               AND user_id IS DISTINCT FROM (SELECT assignee_id FROM tickets WHERE id = $2) ON CONFLICT DO NOTHING"
+        )))
+        .bind(id)
+        .bind(b.into)
+        .execute(&mut *tx)
+        .await?;
+    }
+    sqlx::query(
+        "UPDATE tickets d SET cc = (SELECT coalesce(array_agg(DISTINCT a), '{}') FROM (SELECT unnest(d.cc || s.cc) AS a LIMIT 20) x)
+           FROM tickets s WHERE d.id = $2 AND s.id = $1 AND cardinality(s.cc) > 0",
+    )
+    .bind(id)
+    .bind(b.into)
+    .execute(&mut *tx)
+    .await?;
     // A triage duplicate takes the other's client; the other takes its contact if it had none.
     sqlx::query(
         "UPDATE tickets d SET contact_id = coalesce(d.contact_id, s.contact_id),

@@ -161,6 +161,13 @@ impl User {
         if self.has(perm) { Ok(()) } else { Err(ApiError::Forbidden) }
     }
 
+    /// Service desk configuration: boards, statuses, types, categories, teams, templates, SLA
+    /// policies, mailboxes and the desk settings. Technicians and admins with `desk.manage`.
+    pub fn desk_manage(&self) -> Result<(), ApiError> {
+        self.require(Role::Technician)?;
+        self.need(Perm::DeskManage)
+    }
+
     /// Every permission the user holds, for the dashboard.
     pub fn effective_permissions(&self) -> Vec<&'static str> {
         Perm::ALL.into_iter().filter(|p| self.has(*p)).map(Perm::as_str).collect()
@@ -196,10 +203,13 @@ pub enum Perm {
     /// Unlock, reset passwords, disable and enable, remove from groups, revoke sessions.
     /// Needs two-factor authentication; privileged accounts need an admin as well.
     IdentityManage,
+    /// Configure the service desk: boards and statuses, types, categories, teams, templates,
+    /// shared canned responses, SLA policies, mailboxes (and, later, rules and email templates).
+    DeskManage,
 }
 
 impl Perm {
-    pub const ALL: [Perm; 12] = [
+    pub const ALL: [Perm; 13] = [
         Perm::SecurityRead,
         Perm::SecurityRespond,
         Perm::SecurityManage,
@@ -212,6 +222,7 @@ impl Perm {
         Perm::OncallManage,
         Perm::IdentityRead,
         Perm::IdentityManage,
+        Perm::DeskManage,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -228,6 +239,7 @@ impl Perm {
             Perm::OncallManage => "oncall.manage",
             Perm::IdentityRead => "identity.read",
             Perm::IdentityManage => "identity.manage",
+            Perm::DeskManage => "desk.manage",
         }
     }
 
@@ -245,7 +257,13 @@ impl Perm {
             Perm::SecurityRead => true,
             Perm::SecurityRespond | Perm::VaultRead | Perm::VaultManage | Perm::IdentityRead | Perm::IdentityManage => role >= Role::Technician,
             // Money stays with admins unless someone is given it explicitly.
-            Perm::SecurityManage | Perm::BillingRead | Perm::BillingManage | Perm::TimeApprove | Perm::AuditRead | Perm::OncallManage => {
+            Perm::SecurityManage
+            | Perm::BillingRead
+            | Perm::BillingManage
+            | Perm::TimeApprove
+            | Perm::AuditRead
+            | Perm::OncallManage
+            | Perm::DeskManage => {
                 role >= Role::Admin
             }
         }

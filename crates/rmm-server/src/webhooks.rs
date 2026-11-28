@@ -65,7 +65,7 @@ pub fn validate_url(url: &str) -> Result<String, String> {
 fn ticket_events(kind: &str, public: bool, event_id: i64, body: &str, data: &Value) -> Vec<(&'static str, Value)> {
     match kind {
         "created" => vec![("ticket.created", json!({}))],
-        "reply" | "message" | "note" => {
+        "reply" | "message" | "note" | "resolution" => {
             vec![("ticket.comment", json!({ "comment": { "id": event_id, "kind": kind, "public": public, "body": body } }))]
         }
         "change" if data["field"] == "status" => {
@@ -121,6 +121,20 @@ pub async fn ticket_event(
                 'source', t.source,
                 'requester', jsonb_build_object('name', t.requester_name, 'email', t.requester_email),
                 'created_at', t.created_at, 'updated_at', t.updated_at)
+             || jsonb_build_object(
+                'category', CASE WHEN t.category_id IS NULL THEN NULL ELSE jsonb_build_object('id', t.category_id,
+                    'name', (SELECT concat_ws(' › ', c3.name, c2.name, c1.name) FROM ticket_categories c1
+                               LEFT JOIN ticket_categories c2 ON c2.id = c1.parent_id LEFT JOIN ticket_categories c3 ON c3.id = c2.parent_id
+                              WHERE c1.id = t.category_id)) END,
+                'type', (SELECT name FROM ticket_types WHERE id = t.type_id),
+                'parent', CASE WHEN t.parent_id IS NULL THEN NULL
+                               ELSE jsonb_build_object('id', t.parent_id, 'number', (SELECT number FROM tickets WHERE id = t.parent_id)) END,
+                'due_at', t.due_at, 'follow_up_at', t.follow_up_at, 'estimated_minutes', t.estimated_minutes,
+                'contract', CASE WHEN t.contract_id IS NULL THEN NULL
+                                 ELSE jsonb_build_object('id', t.contract_id, 'name', (SELECT name FROM contracts WHERE id = t.contract_id)) END,
+                'billing', t.billing, 'resolution', t.resolution, 'cc', to_jsonb(t.cc), 'reopens', t.reopens,
+                'resources', coalesce((SELECT jsonb_agg(jsonb_build_object('id', ru.id, 'name', ru.name) ORDER BY lower(ru.name))
+                                         FROM ticket_assignees r JOIN users ru ON ru.id = r.user_id WHERE r.ticket_id = t.id), '[]'))
            FROM tickets t JOIN boards b ON b.id = t.board_id JOIN board_statuses s ON s.id = t.status_id
            LEFT JOIN clients c ON c.id = t.client_id LEFT JOIN users u ON u.id = t.assignee_id
           WHERE t.id = $1",

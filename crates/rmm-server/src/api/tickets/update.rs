@@ -4,12 +4,16 @@ use std::sync::Arc;
 
 use axum::Json;
 use axum::extract::{Path, State};
+use chrono::{DateTime, Utc};
 use serde::{Deserialize, Deserializer};
 use serde_json::{Value, json};
 use sqlx::{AssertSqlSafe, PgConnection};
 use uuid::Uuid;
 
-use super::{TicketRow, check_assignee, check_client_links, check_level, clean_subject, fetch};
+use super::{
+    TicketRow, check_assignee, check_billing, check_category, check_client_links, check_contract, check_estimate, check_level, check_parent,
+    clean_cc, clean_subject, fetch,
+};
 use crate::auth::{Role, User};
 use crate::error::{ApiError, ApiResult};
 use crate::state::AppState;
@@ -46,6 +50,27 @@ pub struct Patch {
     pub(super) contact_id: Option<Option<Uuid>>,
     #[serde(default, deserialize_with = "some")]
     pub(super) team_id: Option<Option<Uuid>>,
+    #[serde(default, deserialize_with = "some")]
+    pub(super) category_id: Option<Option<Uuid>>,
+    #[serde(default, deserialize_with = "some")]
+    pub(super) parent_id: Option<Option<Uuid>>,
+    #[serde(default, deserialize_with = "some")]
+    pub(super) due_at: Option<Option<DateTime<Utc>>>,
+    /// Snooze until then (null wakes it).
+    #[serde(default, deserialize_with = "some")]
+    pub(super) follow_up_at: Option<Option<DateTime<Utc>>>,
+    #[serde(default, deserialize_with = "some")]
+    pub(super) estimated_minutes: Option<Option<i32>>,
+    #[serde(default, deserialize_with = "some")]
+    pub(super) contract_id: Option<Option<Uuid>>,
+    /// default, billable or no_charge.
+    pub(super) billing: Option<String>,
+    /// The whole CC list.
+    pub(super) cc: Option<Vec<String>>,
+    /// With a move to a resolved or closed status: move the open children the same way, and
+    /// give them this ticket's resolution if they have none.
+    #[serde(default)]
+    pub(super) cascade: bool,
 }
 
 pub(super) async fn name_of(db: &mut PgConnection, table: &str, id: Option<Uuid>) -> sqlx::Result<Value> {
@@ -165,7 +190,18 @@ pub(super) async fn apply(_st: &AppState, u: &User, db: &mut PgConnection, cur: 
         sqlx::query("UPDATE tickets SET board_id = $2 WHERE id = $1").bind(id).bind(bid).execute(&mut *db).await?;
         let (from, to) = (name_of(db, "boards", Some(cur.board_id)).await?, name_of(db, "boards", Some(bid)).await?);
         change(db, id, &author, "board", from, to).await?;
+        gate(db, id, status).await?;
         tickets::set_status(db, id, status, &author).await?;
+        // A category not used on the new board no longer applies.
+        let category: Option<Uuid> = sqlx::query_scalar("SELECT category_id FROM tickets WHERE id = $1").bind(id).fetch_one(&mut *db).await?;
+        if let Some(c) = category
+            && p.category_id.is_none()
+            && !super::category_allowed(db, c, bid).await?
+        {
+            let from = category_path(db, Some(c)).await?;
+            sqlx::query("UPDATE tickets SET category_id = NULL WHERE id = $1").bind(id).execute(&mut *db).await?;
+            change(db, id, &author, "category", from, Value::Null).await?;
+        }
     } else if let Some(s) = p.status_id {
         let on_board: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM board_statuses WHERE id = $1 AND board_id = $2)")
             .bind(s)
@@ -175,7 +211,11 @@ pub(super) async fn apply(_st: &AppState, u: &User, db: &mut PgConnection, cur: 
         if !on_board {
             return Err(ApiError::BadRequest("that status isn't on the ticket's board".into()));
         }
+        gate(db, id, s).await?;
         tickets::set_status(db, id, s, &author).await?;
+    }
+    if p.cascade && p.status_id.is_some() {
+        cascade(db, id, &author).await?;
     }
     // Priority: explicit, else from impact × urgency when both are known.
     check_level(p.priority, "priority", 4)?;
@@ -217,6 +257,8 @@ pub(super) async fn apply(_st: &AppState, u: &User, db: &mut PgConnection, cur: 
             check_assignee(db, uid, client).await?;
         }
         sqlx::query("UPDATE tickets SET assignee_id = $2 WHERE id = $1").bind(id).bind(a).execute(&mut *db).await?;
+        // The owner isn't also a resource.
+        sqlx::query("DELETE FROM ticket_assignees WHERE ticket_id = $1 AND user_id = $2").bind(id).bind(a).execute(&mut *db).await?;
         let (from, to) = (name_of(db, "users", assignee_now).await?, name_of(db, "users", a).await?);
         change(db, id, &author, "assignee", from, to).await?;
         notify = a.filter(|x| *x != u.id);
@@ -242,9 +284,141 @@ pub(super) async fn apply(_st: &AppState, u: &User, db: &mut PgConnection, cur: 
         let (from, to) = (name_of(db, "teams", cur.team_id).await?, name_of(db, "teams", t).await?);
         change(db, id, &author, "team", from, to).await?;
     }
+    // Category: checked against the board the ticket is on now.
+    if let Some(c) = p.category_id
+        && c != cur.category_id
+    {
+        let board: Uuid = sqlx::query_scalar("SELECT board_id FROM tickets WHERE id = $1").bind(id).fetch_one(&mut *db).await?;
+        if let Some(cid) = c {
+            check_category(db, cid, board).await?;
+        }
+        let from = category_path(db, cur.category_id).await?;
+        sqlx::query("UPDATE tickets SET category_id = $2 WHERE id = $1").bind(id).bind(c).execute(&mut *db).await?;
+        let to = category_path(db, c).await?;
+        change(db, id, &author, "category", from, to).await?;
+    }
+    if let Some(par) = p.parent_id
+        && par != cur.parent_id
+    {
+        if let Some(pid) = par {
+            check_parent(db, u, Some(id), pid, client).await?;
+        }
+        sqlx::query("UPDATE tickets SET parent_id = $2 WHERE id = $1").bind(id).bind(par).execute(&mut *db).await?;
+        let from = json!(cur.parent_number);
+        let to: Value = match par {
+            Some(t) => json!(sqlx::query_scalar::<_, i64>("SELECT number FROM tickets WHERE id = $1").bind(t).fetch_one(&mut *db).await?),
+            None => Value::Null,
+        };
+        change(db, id, &author, "parent", from, to).await?;
+    }
+    if let Some(d) = p.due_at
+        && d != cur.due_at
+    {
+        sqlx::query("UPDATE tickets SET due_at = $2 WHERE id = $1").bind(id).bind(d).execute(&mut *db).await?;
+        change(db, id, &author, "due", json!(cur.due_at), json!(d)).await?;
+    }
+    if let Some(f) = p.follow_up_at
+        && f != cur.follow_up_at
+    {
+        sqlx::query("UPDATE tickets SET follow_up_at = $2 WHERE id = $1").bind(id).bind(f).execute(&mut *db).await?;
+        change(db, id, &author, "follow_up", json!(cur.follow_up_at), json!(f)).await?;
+    }
+    if let Some(m) = p.estimated_minutes
+        && m != cur.estimated_minutes
+    {
+        check_estimate(m)?;
+        sqlx::query("UPDATE tickets SET estimated_minutes = $2 WHERE id = $1").bind(id).bind(m).execute(&mut *db).await?;
+        change(db, id, &author, "estimate", json!(cur.estimated_minutes), json!(m)).await?;
+    }
+    let contract_now: Option<Uuid> = sqlx::query_scalar("SELECT contract_id FROM tickets WHERE id = $1").bind(id).fetch_one(&mut *db).await?;
+    if let Some(c) = p.contract_id
+        && c != contract_now
+    {
+        if let Some(cid) = c {
+            check_contract(db, cid, client).await?;
+        }
+        sqlx::query("UPDATE tickets SET contract_id = $2 WHERE id = $1").bind(id).bind(c).execute(&mut *db).await?;
+        let (from, to) = (name_of(db, "contracts", contract_now).await?, name_of(db, "contracts", c).await?);
+        change(db, id, &author, "contract", from, to).await?;
+    } else if client != cur.client_id
+        && let Some(c) = contract_now
+    {
+        // Another client's agreement doesn't apply.
+        let from = name_of(db, "contracts", Some(c)).await?;
+        sqlx::query("UPDATE tickets SET contract_id = NULL WHERE id = $1").bind(id).execute(&mut *db).await?;
+        change(db, id, &author, "contract", from, Value::Null).await?;
+    }
+    if let Some(b) = &p.billing
+        && *b != cur.billing
+    {
+        check_billing(b)?;
+        sqlx::query("UPDATE tickets SET billing = $2 WHERE id = $1").bind(id).bind(b).execute(&mut *db).await?;
+        change(db, id, &author, "billing", json!(cur.billing), json!(b)).await?;
+    }
+    if let Some(cc) = &p.cc {
+        let cc = clean_cc(cc)?;
+        if cc != cur.cc {
+            sqlx::query("UPDATE tickets SET cc = $2 WHERE id = $1").bind(id).bind(&cc).execute(&mut *db).await?;
+            change(db, id, &author, "cc", json!(cur.cc), json!(cc)).await?;
+        }
+    }
     // Priority or client may have changed the SLA.
     crate::sla::refresh(db, id).await?;
     Ok(notify)
+}
+
+/// People are held to the status's requirements (a resolution, logged time).
+pub(super) async fn gate(db: &mut PgConnection, id: Uuid, status: Uuid) -> ApiResult<()> {
+    match tickets::status_gate(db, id, status).await? {
+        Some((field, msg)) => Err(ApiError::Field(field, msg.into())),
+        None => Ok(()),
+    }
+}
+
+/// The ticket was resolved or closed with `cascade`: its open children follow, in the status of
+/// the same category on their own board, taking the parent's resolution if they have none.
+pub(super) async fn cascade(db: &mut PgConnection, id: Uuid, author: &Author) -> ApiResult<Vec<Uuid>> {
+    let (category, resolution): (String, String) = sqlx::query_as(
+        "SELECT s.category, t.resolution FROM tickets t JOIN board_statuses s ON s.id = t.status_id WHERE t.id = $1",
+    )
+    .bind(id)
+    .fetch_one(&mut *db)
+    .await?;
+    if !tickets::DONE.contains(&category.as_str()) {
+        return Ok(vec![]);
+    }
+    let children: Vec<(Uuid, Uuid, String)> = sqlx::query_as(
+        "SELECT t.id, t.board_id, t.resolution FROM tickets t JOIN board_statuses s ON s.id = t.status_id
+          WHERE t.parent_id = $1 AND t.merged_into IS NULL AND s.category NOT IN ('resolved', 'closed') ORDER BY t.number",
+    )
+    .bind(id)
+    .fetch_all(&mut *db)
+    .await?;
+    let mut moved = vec![];
+    for (child, board, res) in children {
+        if res.is_empty() && !resolution.is_empty() {
+            sqlx::query("UPDATE tickets SET resolution = $2 WHERE id = $1").bind(child).bind(&resolution).execute(&mut *db).await?;
+            tickets::add_event(db, child, "resolution", true, author, &resolution, json!({ "from_parent": id })).await?;
+        }
+        if let Some(s) = tickets::status_of(db, board, &category).await? {
+            tickets::set_status(db, child, s, author).await?;
+            moved.push(child);
+        }
+    }
+    Ok(moved)
+}
+
+/// "Parent › Child" for the timeline, or null.
+async fn category_path(db: &mut PgConnection, id: Option<Uuid>) -> sqlx::Result<Value> {
+    let Some(id) = id else { return Ok(Value::Null) };
+    let name: Option<String> = sqlx::query_scalar(
+        "SELECT concat_ws(' › ', c3.name, c2.name, c.name) FROM ticket_categories c
+           LEFT JOIN ticket_categories c2 ON c2.id = c.parent_id LEFT JOIN ticket_categories c3 ON c3.id = c2.parent_id WHERE c.id = $1",
+    )
+    .bind(id)
+    .fetch_optional(&mut *db)
+    .await?;
+    Ok(name.map(Value::String).unwrap_or(Value::Null))
 }
 
 pub async fn update(State(st): State<Arc<AppState>>, u: User, Path(id): Path<Uuid>, Json(p): Json<Patch>) -> ApiResult<Json<TicketRow>> {
@@ -255,7 +429,18 @@ pub async fn update(State(st): State<Arc<AppState>>, u: User, Path(id): Path<Uui
     let notify = apply(&st, &u, &mut tx, &cur, &p).await?;
     tx.commit().await?;
     after_change(&st, &u, id, notify).await;
-    Ok(Json(fetch(&st, &u, id).await?))
+    // Parents show their children, and children their parent.
+    let now = fetch(&st, &u, id).await?;
+    for t in [cur.parent_id, now.parent_id].into_iter().flatten().filter(|_| cur.parent_id != now.parent_id) {
+        tickets::announce(&st, t).await;
+    }
+    if p.cascade {
+        let children: Vec<Uuid> = sqlx::query_scalar("SELECT id FROM tickets WHERE parent_id = $1").bind(id).fetch_all(&st.db).await?;
+        for c in children {
+            tickets::announce(&st, c).await;
+        }
+    }
+    Ok(Json(now))
 }
 
 pub(super) async fn after_change(st: &AppState, u: &User, id: Uuid, notify: Option<Uuid>) {

@@ -4,13 +4,17 @@ use std::sync::Arc;
 
 use axum::Json;
 use axum::extract::State;
+use chrono::{DateTime, Utc};
 use serde::Deserialize;
 use serde_json::json;
 use sqlx::PgConnection;
 use uuid::Uuid;
 
-use super::{TicketRow, check_assignee, check_client_links, check_level, check_text, clean_subject, fetch};
-use crate::auth::{self, Role, User};
+use super::{
+    TicketRow, check_assignee, check_billing, check_category, check_client_links, check_contract, check_estimate, check_level, check_parent,
+    check_resources, check_text, clean_cc, clean_subject, fetch,
+};
+use crate::auth::{Role, User};
 use crate::error::{ApiError, ApiResult};
 use crate::state::AppState;
 use crate::tickets::{self, Author, NewTicket};
@@ -27,19 +31,44 @@ pub struct NewTicketIn {
     client_id: Option<Uuid>,
     site_id: Option<Uuid>,
     contact_id: Option<Uuid>,
+    /// Default: the type's default board, else the first board.
     board_id: Option<Uuid>,
     type_id: Option<Uuid>,
+    /// Default: from impact × urgency, else the category's, else the type's, else P3.
     priority: Option<i16>,
     impact: Option<i16>,
     urgency: Option<i16>,
     assignee_id: Option<Uuid>,
+    /// Default: the category's team, else the board's.
     team_id: Option<Uuid>,
     #[serde(default)]
     agent_ids: Vec<Uuid>,
+    category_id: Option<Uuid>,
+    parent_id: Option<Uuid>,
+    due_at: Option<DateTime<Utc>>,
+    follow_up_at: Option<DateTime<Utc>>,
+    estimated_minutes: Option<i32>,
+    contract_id: Option<Uuid>,
+    billing: Option<String>,
+    #[serde(default)]
+    cc: Vec<String>,
+    /// Technicians working it besides the assignee.
+    #[serde(default)]
+    resource_ids: Vec<Uuid>,
+}
+
+/// Priority of a new ticket: as given, else from impact × urgency, else the category's default,
+/// else the type's, else P3.
+pub(super) fn initial_priority(given: Option<i16>, impact: Option<i16>, urgency: Option<i16>, category: Option<i16>, kind: Option<i16>) -> i16 {
+    match (given, impact, urgency) {
+        (Some(p), _, _) => p,
+        (None, Some(i), Some(ur)) => tickets::matrix_priority(i, ur),
+        _ => category.or(kind).unwrap_or(3),
+    }
 }
 
 async fn default_board(db: &mut PgConnection) -> ApiResult<Uuid> {
-    sqlx::query_scalar("SELECT id FROM boards ORDER BY position, name LIMIT 1")
+    sqlx::query_scalar("SELECT id FROM boards ORDER BY archived, position, name LIMIT 1")
         .fetch_optional(&mut *db)
         .await?
         .ok_or_else(|| ApiError::BadRequest("create a board first (Company settings → Service desk)".into()))
@@ -52,6 +81,11 @@ pub async fn create(State(st): State<Arc<AppState>>, u: User, Json(b): Json<NewT
     check_level(b.priority, "priority", 4)?;
     check_level(b.impact, "impact", 3)?;
     check_level(b.urgency, "urgency", 3)?;
+    check_estimate(b.estimated_minutes)?;
+    if let Some(bl) = &b.billing {
+        check_billing(bl)?;
+    }
+    let cc = clean_cc(&b.cc)?;
     match b.client_id {
         Some(c) => crate::api::access::client(&u, c)?,
         // Triage tickets are for people who see every client.
@@ -72,13 +106,26 @@ pub async fn create(State(st): State<Arc<AppState>>, u: User, Json(b): Json<NewT
     if let Some(a) = b.assignee_id {
         check_assignee(&mut tx, a, b.client_id).await?;
     }
+    let resources = check_resources(&mut tx, &b.resource_ids, b.client_id).await?;
     for agent in &b.agent_ids {
         let c = crate::api::access::agent(&st, &u, *agent).await?;
         if Some(c) != b.client_id {
             return Err(ApiError::BadRequest("linked agents must belong to the ticket's client".into()));
         }
     }
-    let board = match b.board_id {
+    // The type's defaults apply to what the caller left out.
+    let type_defaults: Option<(Option<Uuid>, Option<i16>)> = match b.type_id {
+        Some(t) => Some(
+            sqlx::query_as("SELECT default_board_id, default_priority FROM ticket_types WHERE id = $1")
+                .bind(t)
+                .fetch_optional(&mut *tx)
+                .await?
+                .ok_or(ApiError::NotFound("ticket type"))?,
+        ),
+        None => None,
+    };
+    let (type_board, type_priority) = type_defaults.unwrap_or((None, None));
+    let board = match b.board_id.or(type_board) {
         Some(id) => {
             let exists: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM boards WHERE id = $1)").bind(id).fetch_one(&mut *tx).await?;
             if !exists {
@@ -88,11 +135,23 @@ pub async fn create(State(st): State<Arc<AppState>>, u: User, Json(b): Json<NewT
         }
         None => default_board(&mut tx).await?,
     };
-    let priority = match (b.priority, b.impact, b.urgency) {
-        (Some(p), _, _) => p,
-        (None, Some(i), Some(ur)) => tickets::matrix_priority(i, ur),
-        _ => 3,
+    let (cat_priority, cat_team) = match b.category_id {
+        Some(c) => {
+            check_category(&mut tx, c, board).await?;
+            sqlx::query_as::<_, (Option<i16>, Option<Uuid>)>("SELECT default_priority, default_team_id FROM ticket_categories WHERE id = $1")
+                .bind(c)
+                .fetch_one(&mut *tx)
+                .await?
+        }
+        None => (None, None),
     };
+    if let Some(p) = b.parent_id {
+        check_parent(&mut tx, &u, None, p, b.client_id).await?;
+    }
+    if let Some(c) = b.contract_id {
+        check_contract(&mut tx, c, b.client_id).await?;
+    }
+    let priority = initial_priority(b.priority, b.impact, b.urgency, cat_priority, type_priority);
     let created = tickets::create(
         &mut tx,
         NewTicket {
@@ -109,10 +168,19 @@ pub async fn create(State(st): State<Arc<AppState>>, u: User, Json(b): Json<NewT
             body_public: true,
             source: "dashboard",
             assignee_id: b.assignee_id,
-            team_id: b.team_id,
+            team_id: b.team_id.or(cat_team),
             created_by: Some(u.id),
             author: Author::user(u.id),
             agent_ids: b.agent_ids.clone(),
+            category_id: b.category_id,
+            parent_id: b.parent_id,
+            due_at: b.due_at,
+            follow_up_at: b.follow_up_at,
+            estimated_minutes: b.estimated_minutes,
+            contract_id: b.contract_id,
+            billing: b.billing.clone(),
+            cc,
+            resource_ids: resources.into_iter().filter(|r| Some(*r) != b.assignee_id).collect(),
             ..Default::default()
         },
     )
@@ -123,13 +191,30 @@ pub async fn create(State(st): State<Arc<AppState>>, u: User, Json(b): Json<NewT
         e => e.into(),
     })?;
     tx.commit().await?;
-    auth::audit(&st.db, Some(u.id), "ticket.create", Some(("ticket", created.id)), json!({ "number": created.number })).await;
+    crate::auth::audit(&st.db, Some(u.id), "ticket.create", Some(("ticket", created.id)), json!({ "number": created.number })).await;
     if let Some(a) = b.assignee_id.filter(|a| *a != u.id)
         && let Err(e) = crate::email::queue_assigned(&st, created.id, a, &u.name).await
     {
         tracing::warn!("queueing assignment email: {e:#}");
     }
+    if let Some(p) = b.parent_id {
+        tickets::announce(&st, p).await;
+    }
     tickets::notify_created(&st, created.id).await;
     tickets::announce(&st, created.id).await;
     Ok(Json(fetch(&st, &u, created.id).await?))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn priority_defaults() {
+        assert_eq!(initial_priority(Some(2), Some(1), Some(1), Some(4), Some(4)), 2, "as given");
+        assert_eq!(initial_priority(None, Some(1), Some(1), Some(4), Some(4)), 1, "impact × urgency");
+        assert_eq!(initial_priority(None, Some(1), None, Some(4), Some(2)), 4, "the category's");
+        assert_eq!(initial_priority(None, None, None, None, Some(2)), 2, "the type's");
+        assert_eq!(initial_priority(None, None, None, None, None), 3);
+    }
 }

@@ -67,6 +67,12 @@ pub struct StatusRow {
     name: String,
     category: String,
     position: i32,
+    portal_label: String,
+    color: String,
+    sla_pause: bool,
+    is_default: bool,
+    require_resolution: bool,
+    require_time: bool,
 }
 
 #[derive(Serialize)]
@@ -83,6 +89,14 @@ pub struct TicketDetail {
     reply_to: Option<String>,
     /// The satisfaction survey, once sent.
     csat: Option<Value>,
+    /// Staff following it: `[{id, name}]`.
+    followers: Value,
+    /// Whether the signed-in user follows it.
+    following: bool,
+    /// Its child tickets.
+    children: Value,
+    /// The client's contracts, for the billing picker: `[{id, name}]`.
+    contracts: Value,
 }
 
 pub async fn get(State(st): State<Arc<AppState>>, u: User, Path(id): Path<Uuid>) -> ApiResult<Json<TicketDetail>> {
@@ -132,7 +146,8 @@ pub async fn get(State(st): State<Arc<AppState>>, u: User, Path(id): Path<Uuid>)
     .fetch_all(&st.db)
     .await?;
     let statuses =
-        sqlx::query_as("SELECT id, name, category, position FROM board_statuses WHERE board_id = $1 ORDER BY position, name")
+        sqlx::query_as("SELECT id, name, category, position, portal_label, color, sla_pause, is_default, require_resolution, require_time
+               FROM board_statuses WHERE board_id = $1 ORDER BY position, name")
             .bind(ticket.board_id)
             .fetch_all(&st.db)
             .await?;
@@ -148,5 +163,22 @@ pub async fn get(State(st): State<Arc<AppState>>, u: User, Path(id): Path<Uuid>)
     .bind(id)
     .fetch_optional(&st.db)
     .await?;
-    Ok(Json(TicketDetail { ticket, events, attachments, agents, docs, statuses, reply_to, csat }))
+    let (followers, following, children, contracts): (Value, bool, Value, Value) = sqlx::query_as(
+        "SELECT coalesce((SELECT jsonb_agg(jsonb_build_object('id', u.id, 'name', u.name) ORDER BY lower(u.name))
+                            FROM ticket_followers f JOIN users u ON u.id = f.user_id WHERE f.ticket_id = $1), '[]'),
+                EXISTS (SELECT 1 FROM ticket_followers WHERE ticket_id = $1 AND user_id = $2),
+                coalesce((SELECT jsonb_agg(jsonb_build_object('id', c.id, 'number', c.number, 'subject', c.subject, 'status_name', s.name,
+                                                              'status_category', s.category, 'assignee_name', u.name) ORDER BY c.number)
+                            FROM tickets c JOIN board_statuses s ON s.id = c.status_id LEFT JOIN users u ON u.id = c.assignee_id
+                           WHERE c.parent_id = $1), '[]'),
+                coalesce((SELECT jsonb_agg(jsonb_build_object('id', k.id, 'name', k.name) ORDER BY lower(k.name))
+                            FROM contracts k WHERE k.client_id = $3 AND (k.end_date IS NULL OR k.end_date >= current_date OR k.id = $4)), '[]')",
+    )
+    .bind(id)
+    .bind(u.id)
+    .bind(ticket.client_id)
+    .bind(ticket.contract_id)
+    .fetch_one(&st.db)
+    .await?;
+    Ok(Json(TicketDetail { ticket, events, attachments, agents, docs, statuses, reply_to, csat, followers, following, children, contracts }))
 }

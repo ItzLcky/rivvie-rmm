@@ -55,7 +55,18 @@ pub struct ListQuery {
     q: Option<String>,
     /// A team id, or `none`.
     team: Option<String>,
+    /// `1`: include snoozed tickets (a follow-up time in the future) in the open views.
+    snoozed: Option<String>,
+    /// Only the children of this ticket.
+    parent_id: Option<Uuid>,
+    /// Only this category and the ones below it.
+    category_id: Option<Uuid>,
 }
+
+/// Snoozed tickets are left out of the views of work to do.
+const AWAKE: &str = "(t.follow_up_at IS NULL OR t.follow_up_at <= now())";
+/// Owner or resource.
+const MINE: &str = "(t.assignee_id = $10 OR EXISTS (SELECT 1 FROM ticket_assignees r WHERE r.ticket_id = t.id AND r.user_id = $10))";
 
 pub async fn list(
     State(st): State<Arc<AppState>>,
@@ -65,20 +76,25 @@ pub async fn list(
 ) -> ApiResult<Json<Page<TicketRow>>> {
     let plan = Plan::new(SORT_KEYS, ("updated", true), &page, "t.id", "uuid", 15)?;
     let view = q.view.as_deref().unwrap_or("open");
+    let include_snoozed = matches!(q.snoozed.as_deref(), Some("1" | "true"));
+    let awake = if include_snoozed { "true" } else { AWAKE };
+    let open = "t.merged_into IS NULL AND bs.category NOT IN ('resolved', 'closed')";
     let view_sql = match view {
-        "open" => "t.merged_into IS NULL AND bs.category NOT IN ('resolved', 'closed')",
-        "mine" => "t.merged_into IS NULL AND bs.category NOT IN ('resolved', 'closed') AND t.assignee_id = $10",
-        "unassigned" => "t.merged_into IS NULL AND bs.category NOT IN ('resolved', 'closed') AND t.assignee_id IS NULL",
-        "waiting" => "bs.category IN ('waiting_client', 'waiting_vendor')",
-        "triage" => "t.client_id IS NULL AND t.merged_into IS NULL AND bs.category NOT IN ('resolved', 'closed')",
-        "team" => "t.merged_into IS NULL AND bs.category NOT IN ('resolved', 'closed')
-                   AND t.team_id IN (SELECT team_id FROM team_members WHERE user_id = $10)",
-        "breached" => "t.merged_into IS NULL AND bs.category NOT IN ('resolved', 'closed') AND cardinality(t.sla_breached) > 0",
+        "open" => format!("{open} AND {awake}"),
+        "mine" => format!("{open} AND {awake} AND {MINE}"),
+        "unassigned" => format!("{open} AND {awake} AND t.assignee_id IS NULL"),
+        "waiting" => "bs.category IN ('waiting_client', 'waiting_vendor')".into(),
+        "triage" => format!("t.client_id IS NULL AND {open}"),
+        "team" => format!("{open} AND {awake} AND t.team_id IN (SELECT team_id FROM team_members WHERE user_id = $10)"),
+        "breached" => format!("{open} AND cardinality(t.sla_breached) > 0"),
         "due_soon" => "t.merged_into IS NULL AND bs.category NOT IN ('resolved', 'closed', 'waiting_client') AND t.sla_paused_at IS NULL
                        AND least(CASE WHEN t.first_response_at IS NULL THEN t.respond_by END,
-                                 CASE WHEN t.first_response_at IS NOT NULL THEN t.update_by END, t.resolve_by) < now() + interval '4 hours'",
-        "done" => "bs.category IN ('resolved', 'closed')",
-        "all" => "true",
+                                 CASE WHEN t.first_response_at IS NOT NULL THEN t.update_by END, t.resolve_by) < now() + interval '4 hours'"
+            .into(),
+        "snoozed" => format!("{open} AND t.follow_up_at > now()"),
+        "following" => format!("{open} AND EXISTS (SELECT 1 FROM ticket_followers f WHERE f.ticket_id = t.id AND f.user_id = $10)"),
+        "done" => "bs.category IN ('resolved', 'closed')".into(),
+        "all" => "true".into(),
         other => return Err(ApiError::BadRequest(format!("unknown view {other}"))),
     };
     let priorities: Option<Vec<i16>> = q
@@ -102,7 +118,7 @@ pub async fn list(
     };
     let filters = format!(
         "{FROM}
-          WHERE {VISIBLE} AND {view_sql}
+          WHERE {VISIBLE} AND ({view_sql})
             AND ($2::uuid IS NULL OR t.board_id = $2)
             AND ($3::uuid IS NULL OR t.status_id = $3)
             AND ($4::smallint[] IS NULL OR t.priority = ANY($4))
@@ -112,7 +128,12 @@ pub async fn list(
             AND ($9::uuid IS NULL OR EXISTS (SELECT 1 FROM ticket_agents ta WHERE ta.ticket_id = t.id AND ta.agent_id = $9))
             AND ($11::text IS NULL OR t.number = $12 OR t.search @@ websearch_to_tsquery('simple', $11)
                  OR t.subject ILIKE '%' || $11 || '%')
-            AND ($13::uuid IS NULL OR t.team_id = $13) AND (NOT $14 OR t.team_id IS NULL)"
+            AND ($13::uuid IS NULL OR t.team_id = $13) AND (NOT $14 OR t.team_id IS NULL)
+            AND ($15::uuid IS NULL OR t.parent_id = $15)
+            AND ($16::uuid IS NULL OR t.category_id IN (
+                 WITH RECURSIVE sub AS (SELECT id FROM ticket_categories WHERE id = $16
+                                        UNION ALL SELECT c.id FROM ticket_categories c JOIN sub ON c.parent_id = sub.id)
+                 SELECT id FROM sub))"
     );
     macro_rules! bind_filters {
         ($query:expr) => {
@@ -131,6 +152,8 @@ pub async fn list(
                 .bind(number)
                 .bind(team)
                 .bind(no_team)
+                .bind(q.parent_id)
+                .bind(q.category_id)
         };
     }
     let sql = format!("SELECT {COLS}, {} {filters} {} {} {}", plan.key_select, plan.keyset, plan.order, plan.limit_sql());
@@ -151,23 +174,32 @@ pub struct SummaryQuery {
 /// Open ticket counts for the sidebar and the views' tabs.
 pub async fn summary(State(st): State<Arc<AppState>>, u: User, Query(q): Query<SummaryQuery>) -> ApiResult<Json<Value>> {
     let scope = crate::api::agents::narrow(&u, q.client_id)?;
-    let (open, mine, unassigned, triage, waiting, team, breached): (i64, i64, i64, i64, i64, i64, i64) = sqlx::query_as(
-        "SELECT count(*),
-                count(*) FILTER (WHERE t.assignee_id = $2),
-                count(*) FILTER (WHERE t.assignee_id IS NULL),
-                count(*) FILTER (WHERE t.client_id IS NULL),
-                count(*) FILTER (WHERE bs.category IN ('waiting_client', 'waiting_vendor')),
-                count(*) FILTER (WHERE t.team_id IN (SELECT team_id FROM team_members WHERE user_id = $2)),
-                count(*) FILTER (WHERE cardinality(t.sla_breached) > 0)
-           FROM tickets t JOIN board_statuses bs ON bs.id = t.status_id
-          WHERE ($1::uuid[] IS NULL OR t.client_id = ANY($1)) AND t.merged_into IS NULL
-            AND bs.category NOT IN ('resolved', 'closed')
-            AND ($3::uuid IS NULL OR t.client_id = $3)",
-    )
-    .bind(&scope)
-    .bind(u.id)
-    .bind(q.client_id)
-    .fetch_one(&st.db)
-    .await?;
-    Ok(Json(json!({ "open": open, "mine": mine, "unassigned": unassigned, "triage": triage, "waiting": waiting, "team": team, "breached": breached })))
+    #[allow(clippy::type_complexity)]
+    let (open, mine, unassigned, triage, waiting, team, breached, snoozed, following): (i64, i64, i64, i64, i64, i64, i64, i64, i64) =
+        sqlx::query_as(
+            "SELECT count(*) FILTER (WHERE awake),
+                    count(*) FILTER (WHERE awake AND (t.assignee_id = $2
+                                     OR EXISTS (SELECT 1 FROM ticket_assignees r WHERE r.ticket_id = t.id AND r.user_id = $2))),
+                    count(*) FILTER (WHERE awake AND t.assignee_id IS NULL),
+                    count(*) FILTER (WHERE t.client_id IS NULL),
+                    count(*) FILTER (WHERE bs.category IN ('waiting_client', 'waiting_vendor')),
+                    count(*) FILTER (WHERE awake AND t.team_id IN (SELECT team_id FROM team_members WHERE user_id = $2)),
+                    count(*) FILTER (WHERE cardinality(t.sla_breached) > 0),
+                    count(*) FILTER (WHERE NOT awake),
+                    count(*) FILTER (WHERE EXISTS (SELECT 1 FROM ticket_followers f WHERE f.ticket_id = t.id AND f.user_id = $2))
+               FROM tickets t JOIN board_statuses bs ON bs.id = t.status_id
+                    CROSS JOIN LATERAL (SELECT t.follow_up_at IS NULL OR t.follow_up_at <= now() AS awake) a
+              WHERE ($1::uuid[] IS NULL OR t.client_id = ANY($1)) AND t.merged_into IS NULL
+                AND bs.category NOT IN ('resolved', 'closed')
+                AND ($3::uuid IS NULL OR t.client_id = $3)",
+        )
+        .bind(&scope)
+        .bind(u.id)
+        .bind(q.client_id)
+        .fetch_one(&st.db)
+        .await?;
+    Ok(Json(json!({
+        "open": open, "mine": mine, "unassigned": unassigned, "triage": triage, "waiting": waiting, "team": team, "breached": breached,
+        "snoozed": snoozed, "following": following,
+    })))
 }

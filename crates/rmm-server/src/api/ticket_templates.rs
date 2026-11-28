@@ -138,7 +138,7 @@ async fn fetch(st: &AppState, id: Uuid) -> ApiResult<TemplateRow> {
 }
 
 pub async fn create(State(st): State<Arc<AppState>>, u: User, Json(b): Json<TemplateIn>) -> ApiResult<Json<TemplateRow>> {
-    u.require(Role::Admin)?;
+    u.desk_manage()?;
     let (name, priority, items) = clean_template(&b)?;
     let id = Uuid::new_v4();
     sqlx::query(
@@ -161,7 +161,7 @@ pub async fn create(State(st): State<Arc<AppState>>, u: User, Json(b): Json<Temp
 }
 
 pub async fn update(State(st): State<Arc<AppState>>, u: User, Path(id): Path<Uuid>, Json(b): Json<TemplateIn>) -> ApiResult<Json<TemplateRow>> {
-    u.require(Role::Admin)?;
+    u.desk_manage()?;
     let (name, priority, items) = clean_template(&b)?;
     let n = sqlx::query(
         "UPDATE ticket_templates SET name = $2, client_id = $3, board_id = $4, type_id = $5, priority = $6, subject = $7, body = $8, checklist = $9,
@@ -188,7 +188,7 @@ pub async fn update(State(st): State<Arc<AppState>>, u: User, Path(id): Path<Uui
 }
 
 pub async fn remove(State(st): State<Arc<AppState>>, u: User, Path(id): Path<Uuid>) -> ApiResult<Json<Value>> {
-    u.require(Role::Admin)?;
+    u.desk_manage()?;
     let name: Option<String> = sqlx::query_scalar("DELETE FROM ticket_templates WHERE id = $1 RETURNING name").bind(id).fetch_optional(&st.db).await?;
     let name = name.ok_or(ApiError::NotFound("template"))?;
     auth::audit(&st.db, Some(u.id), "ticket_template.delete", Some(("ticket_template", id)), json!({ "name": name })).await;

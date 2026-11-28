@@ -251,14 +251,17 @@ pub static OPS: &[Op] = &[
     Op {
         id: "listTickets", method: "GET", path: "/tickets", group: "tickets", summary: "List tickets",
         note: "", query: &[
-            ("view", "string", "`open` (default), `mine`, `unassigned`, `waiting`, `triage`, `done` or `all`."),
+            ("view", "string", "`open` (default), `mine` (owner or resource), `unassigned`, `waiting`, `triage`, `team`, `breached`, `due_soon`, `snoozed`, `following`, `done` or `all`."),
             ("board_id", "uuid", "Only this board."),
             ("status_id", "uuid", "Only this status."),
             ("priority", "string", "Comma-separated, 1-4."),
             ("assignee", "string", "A user id, or `none`."),
             CLIENT_Q,
             ("agent_id", "uuid", "Tickets this agent is linked to."),
-            ("q", "string", "A ticket number (`T-10423`) or words from the subject, timeline and contact."),
+            ("q", "string", "A ticket number (`T-10423`) or words from the subject, timeline, contact and resolution."),
+            ("snoozed", "string", "`1`: include snoozed tickets (a follow-up time in the future) in the open views."),
+            ("parent_id", "uuid", "Only the children of this ticket."),
+            ("category_id", "uuid", "Only this category and those below it."),
         ],
         paged: true, body: None, response: Resp::Paged("Ticket"),
     },
@@ -285,7 +288,28 @@ pub static OPS: &[Op] = &[
     },
     Op {
         id: "addTicketEvent", method: "POST", path: "/tickets/{id}/events", group: "tickets", summary: "Reply to the client or add an internal note",
-        note: "A `reply` is public and emailed to the contact.", query: NONE, paged: false, body: Some("NewTicketEvent"), response: Resp::Object,
+        note: "A `reply` is public and emailed to the contact; a `resolution` sets the ticket's resolution.", query: NONE, paged: false, body: Some("NewTicketEvent"), response: Resp::Object,
+    },
+    Op {
+        id: "setTicketResources", method: "PUT", path: "/tickets/{id}/assignees", group: "tickets", summary: "Set the technicians working a ticket besides its owner",
+        note: "Replaces the resources with exactly `user_ids`. The owner is `assignee_id`.", query: NONE, paged: false, body: Some("UserIds"), response: Resp::List("Person"),
+    },
+    Op {
+        id: "setTicketFollowers", method: "PUT", path: "/tickets/{id}/followers", group: "tickets", summary: "Set a ticket's followers",
+        note: "Replaces the followers with exactly `user_ids`.", query: NONE, paged: false, body: Some("UserIds"), response: Resp::List("Person"),
+    },
+    Op {
+        id: "followTicket", method: "POST", path: "/tickets/{id}/follow", group: "tickets", summary: "Follow a ticket as the key's owner",
+        note: "", query: NONE, paged: false, body: None, response: Resp::Object,
+    },
+    Op {
+        id: "unfollowTicket", method: "DELETE", path: "/tickets/{id}/follow", group: "tickets", summary: "Stop following a ticket",
+        note: "", query: NONE, paged: false, body: None, response: Resp::Object,
+    },
+    Op {
+        id: "listTicketCategories", method: "GET", path: "/ticket-categories", group: "tickets", summary: "List ticket categories",
+        note: "Flat, parents before children; `parent_id` builds the tree (three levels at most).", query: NONE, paged: false, body: None,
+        response: Resp::List("TicketCategory"),
     },
     // ---- software ------------------------------------------------------------------------
     Op {
@@ -633,6 +657,97 @@ fn schemas() -> Value {
 }
 
 fn base_schemas() -> Value {
+    let mut all = schemas_main();
+    // A second literal: one json! of every schema passes the macro recursion limit.
+    if let (Some(all), Value::Object(more)) = (all.as_object_mut(), schemas_ticketing()) {
+        all.extend(more);
+    }
+    all
+}
+
+/// The tickets' request bodies and the ticketing revamp's schemas.
+fn schemas_ticketing() -> Value {
+    json!({
+        "NewTicket": {
+            "type": "object",
+            "required": ["subject"],
+            "properties": {
+                "subject": { "type": "string", "maxLength": 300 },
+                "description": { "type": "string" },
+                "client_id": { "type": "string", "format": "uuid" },
+                "site_id": { "type": "string", "format": "uuid" },
+                "contact_id": { "type": "string", "format": "uuid" },
+                "board_id": { "type": "string", "format": "uuid", "description": "Default: the default board." },
+                "type_id": { "type": "string", "format": "uuid" },
+                "priority": { "type": "integer", "minimum": 1, "maximum": 4 },
+                "impact": { "type": "integer", "minimum": 1, "maximum": 3 },
+                "urgency": { "type": "integer", "minimum": 1, "maximum": 3 },
+                "assignee_id": { "type": "string", "format": "uuid" },
+                "team_id": { "type": "string", "format": "uuid" },
+                "agent_ids": { "type": "array", "items": { "type": "string", "format": "uuid" } },
+                "category_id": { "type": "string", "format": "uuid", "description": "Its defaults (priority, team) apply to what isn't given." },
+                "parent_id": { "type": "string", "format": "uuid", "description": "Make it a child of this ticket (one level)." },
+                "due_at": { "type": "string", "format": "date-time" },
+                "follow_up_at": { "type": "string", "format": "date-time", "description": "Snoozed until then." },
+                "estimated_minutes": { "type": "integer", "minimum": 0 },
+                "contract_id": { "type": "string", "format": "uuid" },
+                "billing": { "type": "string", "enum": ["default", "billable", "no_charge"] },
+                "cc": { "type": "array", "items": { "type": "string", "format": "email" }, "maxItems": 20 },
+                "resource_ids": { "type": "array", "items": { "type": "string", "format": "uuid" }, "maxItems": 20 },
+            },
+        },
+        "TicketPatch": {
+            "type": "object",
+            "properties": {
+                "subject": { "type": "string" },
+                "board_id": { "type": "string", "format": "uuid" },
+                "status_id": { "type": "string", "format": "uuid" },
+                "priority": { "type": "integer", "minimum": 1, "maximum": 4 },
+                "impact": { "type": ["integer", "null"] },
+                "urgency": { "type": ["integer", "null"] },
+                "type_id": { "type": ["string", "null"], "format": "uuid" },
+                "assignee_id": { "type": ["string", "null"], "format": "uuid" },
+                "client_id": { "type": ["string", "null"], "format": "uuid" },
+                "site_id": { "type": ["string", "null"], "format": "uuid" },
+                "contact_id": { "type": ["string", "null"], "format": "uuid" },
+                "team_id": { "type": ["string", "null"], "format": "uuid" },
+                "category_id": { "type": ["string", "null"], "format": "uuid" },
+                "parent_id": { "type": ["string", "null"], "format": "uuid" },
+                "due_at": { "type": ["string", "null"], "format": "date-time" },
+                "follow_up_at": { "type": ["string", "null"], "format": "date-time" },
+                "estimated_minutes": { "type": ["integer", "null"] },
+                "contract_id": { "type": ["string", "null"], "format": "uuid" },
+                "billing": { "type": "string", "enum": ["default", "billable", "no_charge"] },
+                "cc": { "type": "array", "items": { "type": "string", "format": "email" }, "maxItems": 20 },
+                "cascade": { "type": "boolean", "description": "With a move to a resolved or closed status: its open children follow." },
+            },
+        },
+        "NewTicketEvent": {
+            "type": "object",
+            "required": ["kind", "body"],
+            "properties": {
+                "kind": { "type": "string", "enum": ["reply", "note", "resolution"], "description": "`reply` is public and emailed; `note` is internal; `resolution` sets the resolution (public unless `public` is false)." },
+                "body": { "type": "string" },
+                "status_id": { "type": "string", "format": "uuid", "description": "Change the status in the same step." },
+                "public": { "type": "boolean", "description": "For a resolution." },
+                "cascade": { "type": "boolean", "description": "With `status_id`: the open children follow." },
+                "to_children": { "type": "boolean", "description": "A reply on a parent: also send it to each open child's contact." },
+            },
+        },
+        "Person": object("A user on a ticket.", &[("id", "uuid"), ("name", "string")]),
+        "UserIds": {
+            "type": "object",
+            "required": ["user_ids"],
+            "properties": { "user_ids": { "type": "array", "items": { "type": "string", "format": "uuid" }, "maxItems": 50 } },
+        },
+        "TicketCategory": object("A ticket category, subcategory or item.", &[
+            ("id", "uuid"), ("parent_id", "uuid?"), ("name", "string"), ("depth", "integer"), ("position", "integer"), ("board_ids", "array"),
+            ("default_priority", "integer?"), ("default_team_id", "uuid?"), ("archived", "boolean"),
+        ]),
+    })
+}
+
+fn schemas_main() -> Value {
     json!({
         "Error": { "type": "object", "properties": { "error": { "type": "string" } }, "required": ["error"] },
         "Client": object("A customer of the MSP, with its sites.", &[
@@ -708,56 +823,16 @@ fn base_schemas() -> Value {
             ("urgency", "integer?"), ("source", "string"), ("assignee_id", "uuid?"), ("assignee_name", "string?"), ("requester_name", "string"),
             ("requester_email", "string"), ("created_at", "datetime"), ("updated_at", "datetime"), ("first_response_at", "datetime?"),
             ("resolved_at", "datetime?"), ("closed_at", "datetime?"), ("sla_due", "datetime?"),
+            ("category_id", "uuid?"), ("category_name", "string?"), ("parent_id", "uuid?"), ("parent_number", "integer?"), ("child_count", "integer"),
+            ("open_children", "integer"), ("due_at", "datetime?"), ("follow_up_at", "datetime?"), ("snoozed", "boolean"),
+            ("estimated_minutes", "integer?"), ("minutes_logged", "integer"), ("contract_id", "uuid?"), ("contract_name", "string?"),
+            ("billing", "string"), ("resolution", "string"), ("cc", "array"), ("reopens", "integer"), ("contact_vip", "boolean"), ("resources", "array"),
         ]),
         "TicketDetail": {
             "allOf": [reference("Ticket"), object("The timeline and links.", &[
                 ("events", "array"), ("attachments", "array"), ("agents", "array"), ("docs", "array"), ("statuses", "array"),
+                ("followers", "array"), ("following", "boolean"), ("children", "array"), ("contracts", "array"),
             ])],
-        },
-        "NewTicket": {
-            "type": "object",
-            "required": ["subject"],
-            "properties": {
-                "subject": { "type": "string", "maxLength": 300 },
-                "description": { "type": "string" },
-                "client_id": { "type": "string", "format": "uuid" },
-                "site_id": { "type": "string", "format": "uuid" },
-                "contact_id": { "type": "string", "format": "uuid" },
-                "board_id": { "type": "string", "format": "uuid", "description": "Default: the default board." },
-                "type_id": { "type": "string", "format": "uuid" },
-                "priority": { "type": "integer", "minimum": 1, "maximum": 4 },
-                "impact": { "type": "integer", "minimum": 1, "maximum": 3 },
-                "urgency": { "type": "integer", "minimum": 1, "maximum": 3 },
-                "assignee_id": { "type": "string", "format": "uuid" },
-                "team_id": { "type": "string", "format": "uuid" },
-                "agent_ids": { "type": "array", "items": { "type": "string", "format": "uuid" } },
-            },
-        },
-        "TicketPatch": {
-            "type": "object",
-            "properties": {
-                "subject": { "type": "string" },
-                "board_id": { "type": "string", "format": "uuid" },
-                "status_id": { "type": "string", "format": "uuid" },
-                "priority": { "type": "integer", "minimum": 1, "maximum": 4 },
-                "impact": { "type": ["integer", "null"] },
-                "urgency": { "type": ["integer", "null"] },
-                "type_id": { "type": ["string", "null"], "format": "uuid" },
-                "assignee_id": { "type": ["string", "null"], "format": "uuid" },
-                "client_id": { "type": ["string", "null"], "format": "uuid" },
-                "site_id": { "type": ["string", "null"], "format": "uuid" },
-                "contact_id": { "type": ["string", "null"], "format": "uuid" },
-                "team_id": { "type": ["string", "null"], "format": "uuid" },
-            },
-        },
-        "NewTicketEvent": {
-            "type": "object",
-            "required": ["kind", "body"],
-            "properties": {
-                "kind": { "type": "string", "enum": ["reply", "note"], "description": "`reply` is public and emailed; `note` is internal." },
-                "body": { "type": "string" },
-                "status_id": { "type": "string", "format": "uuid", "description": "Change the status in the same step." },
-            },
         },
         "SoftwarePackage": object("A package in the software catalog.", &[
             ("id", "uuid"), ("client_id", "uuid?"), ("client_name", "string?"), ("name", "string"), ("description", "string"), ("publisher", "string?"),

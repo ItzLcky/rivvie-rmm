@@ -84,7 +84,7 @@ async fn save_team(tx: &mut sqlx::PgConnection, id: Uuid, b: &TeamIn) -> ApiResu
 }
 
 pub async fn create_team(State(st): State<Arc<AppState>>, u: User, Json(b): Json<TeamIn>) -> ApiResult<Json<Value>> {
-    u.require(Role::Admin)?;
+    u.desk_manage()?;
     let id = Uuid::new_v4();
     let mut tx = st.db.begin().await?;
     save_team(&mut tx, id, &b).await?;
@@ -94,7 +94,7 @@ pub async fn create_team(State(st): State<Arc<AppState>>, u: User, Json(b): Json
 }
 
 pub async fn update_team(State(st): State<Arc<AppState>>, u: User, Path(id): Path<Uuid>, Json(b): Json<TeamIn>) -> ApiResult<Json<Value>> {
-    u.require(Role::Admin)?;
+    u.desk_manage()?;
     let exists: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM teams WHERE id = $1)").bind(id).fetch_one(&st.db).await?;
     if !exists {
         return Err(ApiError::NotFound("team"));
@@ -107,7 +107,7 @@ pub async fn update_team(State(st): State<Arc<AppState>>, u: User, Path(id): Pat
 }
 
 pub async fn remove_team(State(st): State<Arc<AppState>>, u: User, Path(id): Path<Uuid>) -> ApiResult<Json<Value>> {
-    u.require(Role::Admin)?;
+    u.desk_manage()?;
     let n = sqlx::query("DELETE FROM teams WHERE id = $1").bind(id).execute(&st.db).await?.rows_affected();
     if n == 0 {
         return Err(ApiError::NotFound("team"));
@@ -190,7 +190,7 @@ impl CannedIn {
             return Err(ApiError::BadRequest("assign must be me or none".into()));
         }
         if self.shared {
-            u.require(Role::Admin)?;
+            u.desk_manage()?;
         }
         Ok(())
     }
@@ -216,13 +216,13 @@ pub async fn create_canned(State(st): State<Arc<AppState>>, u: User, Json(mut b)
     Ok(Json(json!({ "id": id })))
 }
 
-/// Shared responses are admins' to change; personal ones their owner's.
+/// Shared responses are for `desk.manage` to change; personal ones their owner's.
 async fn editable(st: &AppState, u: &User, id: Uuid) -> ApiResult<()> {
     let owner: Option<Option<Uuid>> =
         sqlx::query_scalar("SELECT owner_id FROM canned_responses WHERE id = $1").bind(id).fetch_optional(&st.db).await?;
     match owner {
         Some(Some(o)) if o == u.id => Ok(()),
-        Some(None) if u.role() == Role::Admin => Ok(()),
+        Some(None) if u.desk_manage().is_ok() => Ok(()),
         Some(None) => Err(ApiError::Forbidden),
         _ => Err(ApiError::NotFound("canned response")),
     }
@@ -344,12 +344,12 @@ pub struct DeskSettings {
 }
 
 pub async fn get_settings(State(st): State<Arc<AppState>>, u: User) -> ApiResult<Json<DeskSettings>> {
-    u.require(Role::Admin)?;
+    u.desk_manage()?;
     Ok(Json(sqlx::query_as("SELECT portal_board_id, portal_welcome, csat_enabled, tray_board_id FROM company_settings").fetch_one(&st.db).await?))
 }
 
 pub async fn update_settings(State(st): State<Arc<AppState>>, u: User, Json(b): Json<DeskSettings>) -> ApiResult<Json<DeskSettings>> {
-    u.require(Role::Admin)?;
+    u.desk_manage()?;
     if b.portal_welcome.chars().count() > 2000 {
         return Err(ApiError::BadRequest("the welcome text is limited to 2,000 characters".into()));
     }

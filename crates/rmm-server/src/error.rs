@@ -28,6 +28,9 @@ pub enum ApiError {
     BadRequest(String),
     #[error("{0}")]
     Conflict(String),
+    /// A bad request about one field of a form: the body carries `field` too.
+    #[error("{1}")]
+    Field(&'static str, String),
     /// An upload over its limit; the message names the limit.
     #[error("{0}")]
     TooLarge(String),
@@ -51,7 +54,7 @@ impl IntoResponse for ApiError {
             ApiError::Forbidden | ApiError::Denied(_) | ApiError::MfaSetupRequired => StatusCode::FORBIDDEN,
             ApiError::MfaRequired(_) | ApiError::MfaMethods { .. } => StatusCode::UNAUTHORIZED,
             ApiError::NotFound(_) => StatusCode::NOT_FOUND,
-            ApiError::BadRequest(_) => StatusCode::BAD_REQUEST,
+            ApiError::BadRequest(_) | ApiError::Field(..) => StatusCode::BAD_REQUEST,
             ApiError::Conflict(_) => StatusCode::CONFLICT,
             ApiError::TooLarge(_) => StatusCode::PAYLOAD_TOO_LARGE,
             ApiError::TooManyRequests(_) | ApiError::Throttled(_) => StatusCode::TOO_MANY_REQUESTS,
@@ -78,6 +81,7 @@ impl IntoResponse for ApiError {
                 body["methods"] = json!({ "totp": totp, "passkey": passkey });
             }
             ApiError::MfaSetupRequired => body["mfa_setup_required"] = true.into(),
+            ApiError::Field(field, _) => body["field"] = field.into(),
             ApiError::TooManyRequests(wait) | ApiError::Throttled(wait) => {
                 return (status, [(axum::http::header::RETRY_AFTER, wait.as_secs().to_string())], Json(body)).into_response();
             }

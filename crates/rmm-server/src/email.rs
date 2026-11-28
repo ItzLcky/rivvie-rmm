@@ -383,6 +383,15 @@ pub async fn receive(st: &AppState, mb: &Mailbox, raw: &[u8]) -> Result<Outcome>
             (created.id, created.event_id, Outcome::Created(created.id), followup)
         }
     };
+    // Whoever else the sender copied stays copied on our replies.
+    if !cc.is_empty() {
+        let mut skip = vec![from.clone(), mb.address.to_ascii_lowercase()];
+        skip.extend(smtp_from.clone());
+        tickets::merge_cc(&mut tx, ticket_id, &cc, &skip).await?;
+    }
+    if client_message {
+        tickets::client_wrote(&mut tx, ticket_id).await?;
+    }
     if let Some(prev) = followup_of {
         let n: i64 = sqlx::query_scalar("SELECT number FROM tickets WHERE id = $1").bind(prev).fetch_one(&mut *tx).await?;
         tickets::add_event(&mut tx, ticket_id, "note", false, &Author::system("Email"), &format!("Follow-up to closed ticket T-{n}."), json!({ "ticket_id": prev }))
@@ -689,6 +698,8 @@ async fn queue_staff(st: &AppState, ticket_id: Uuid, user_id: Uuid, subject: &st
     let event = match purpose {
         "assigned" => "ticket_assigned",
         "client_message" => "ticket_reply",
+        // Like an assignment: the ticket needs its owner now.
+        "follow_up" => "ticket_assigned",
         _ => "sla_warning",
     };
     if !crate::push::ticket_event(st, user_id, event, ticket_id, subject).await {
@@ -722,6 +733,11 @@ async fn queue_staff(st: &AppState, ticket_id: Uuid, user_id: Uuid, subject: &st
 /// Tells a technician a ticket was assigned to them.
 pub async fn queue_assigned(st: &AppState, ticket_id: Uuid, user_id: Uuid, by: &str) -> Result<()> {
     queue_staff(st, ticket_id, user_id, "assigned to you", &format!("{by} assigned this ticket to you."), "assigned").await
+}
+
+/// Tells the owner a snoozed ticket's follow-up time has come.
+pub async fn queue_follow_up(st: &AppState, ticket_id: Uuid, user_id: Uuid) -> Result<()> {
+    queue_staff(st, ticket_id, user_id, "follow-up due", "The follow-up time you set has come.", "follow_up").await
 }
 
 /// Tells the assignee the client wrote (by email or in the portal).

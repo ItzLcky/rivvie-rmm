@@ -25,13 +25,22 @@ use crate::tickets::{self, Author};
 
 #[derive(Deserialize)]
 pub struct NewEvent {
-    /// `reply` (public: emailed to the contact) or `note` (internal).
+    /// `reply` (public: emailed to the contact), `note` (internal) or `resolution` (sets the
+    /// ticket's resolution; public, and emailed, unless `public` is false).
     kind: String,
     body: String,
     #[serde(default)]
     attachment_ids: Vec<Uuid>,
     /// Change the status in the same step ("reply and set to Waiting on client").
     status_id: Option<Uuid>,
+    /// For a resolution: whether the client sees it (default true).
+    public: Option<bool>,
+    /// With `status_id` into resolved or closed: the open children follow (see `PATCH`).
+    #[serde(default)]
+    cascade: bool,
+    /// A public reply on a parent: also send it to each open child's contact.
+    #[serde(default)]
+    to_children: bool,
 }
 
 pub async fn add_event(State(st): State<Arc<AppState>>, u: User, Path(id): Path<Uuid>, Json(b): Json<NewEvent>) -> ApiResult<Json<Value>> {
@@ -40,10 +49,11 @@ pub async fn add_event(State(st): State<Arc<AppState>>, u: User, Path(id): Path<
     let public = match b.kind.as_str() {
         "reply" => true,
         "note" => false,
-        other => return Err(ApiError::BadRequest(format!("kind must be reply or note, not {other}"))),
+        "resolution" => b.public.unwrap_or(true),
+        other => return Err(ApiError::BadRequest(format!("kind must be reply, note or resolution, not {other}"))),
     };
     let body = b.body.trim();
-    if body.is_empty() && b.attachment_ids.is_empty() {
+    if body.is_empty() && (b.attachment_ids.is_empty() || b.kind == "resolution") {
         return Err(ApiError::BadRequest("write something first".into()));
     }
     check_text(body, 100_000)?;
@@ -52,6 +62,9 @@ pub async fn add_event(State(st): State<Arc<AppState>>, u: User, Path(id): Path<
     }
     let mut tx = st.db.begin().await?;
     let event_id = tickets::add_event(&mut tx, id, &b.kind, public, &Author::user(u.id), body, json!({})).await?;
+    if b.kind == "resolution" {
+        sqlx::query("UPDATE tickets SET resolution = $2 WHERE id = $1").bind(id).bind(body).execute(&mut *tx).await?;
+    }
     if !b.attachment_ids.is_empty() {
         let n = sqlx::query("UPDATE ticket_attachments SET event_id = $3 WHERE ticket_id = $1 AND id = ANY($2) AND event_id IS NULL")
             .bind(id)
@@ -68,8 +81,27 @@ pub async fn add_event(State(st): State<Arc<AppState>>, u: User, Path(id): Path<
         // First response (and the update clock) count only a technician's public reply.
         crate::sla::replied(&mut tx, id).await?;
     }
+    // Writing on a ticket keeps you posted on it.
+    tickets::add_follower(&mut tx, id, u.id).await?;
+    // The same reply to each open child, for its own contact.
+    let mut copies: Vec<(Uuid, i64)> = vec![];
+    if b.to_children && public && b.kind == "reply" {
+        let children: Vec<Uuid> = sqlx::query_scalar(
+            "SELECT t.id FROM tickets t JOIN board_statuses s ON s.id = t.status_id
+              WHERE t.parent_id = $1 AND t.merged_into IS NULL AND s.category NOT IN ('resolved', 'closed') ORDER BY t.number",
+        )
+        .bind(id)
+        .fetch_all(&mut *tx)
+        .await?;
+        for c in children {
+            let e = tickets::add_event(&mut tx, c, "reply", true, &Author::user(u.id), body, json!({ "from_parent": id, "parent_number": cur.number }))
+                .await?;
+            crate::sla::replied(&mut tx, c).await?;
+            copies.push((c, e));
+        }
+    }
     if let Some(s) = b.status_id {
-        let p = Patch { status_id: Some(s), ..Default::default() };
+        let p = Patch { status_id: Some(s), cascade: b.cascade, ..Default::default() };
         apply(&st, &u, &mut tx, &cur, &p).await?;
     }
     tx.commit().await?;
@@ -80,8 +112,20 @@ pub async fn add_event(State(st): State<Arc<AppState>>, u: User, Path(id): Path<
             Err(e) => tracing::warn!(ticket = %id, "queueing reply email: {e:#}"),
         }
     }
+    for (c, e) in &copies {
+        if let Err(err) = crate::email::queue_reply(&st, *c, *e, body, &u.name).await {
+            tracing::warn!(ticket = %c, "queueing reply email: {err:#}");
+        }
+        tickets::announce(&st, *c).await;
+    }
+    if b.cascade {
+        let children: Vec<Uuid> = sqlx::query_scalar("SELECT id FROM tickets WHERE parent_id = $1").bind(id).fetch_all(&st.db).await?;
+        for c in children {
+            tickets::announce(&st, c).await;
+        }
+    }
     tickets::announce(&st, id).await;
-    Ok(Json(json!({ "id": event_id, "emailed": emailed.is_some() })))
+    Ok(Json(json!({ "id": event_id, "emailed": emailed.is_some(), "children": copies.len() })))
 }
 
 /// Files per upload request.

@@ -718,6 +718,7 @@ async fn add_message_with(
     let mut tx = st.db.begin().await?;
     sqlx::query("SELECT 1 FROM tickets WHERE id = $1 FOR UPDATE").bind(id).execute(&mut *tx).await?;
     let event = tickets::add_event(&mut tx, id, "message", true, &c.author(), &body, json!({ "via": "portal" })).await?;
+    tickets::client_wrote(&mut tx, id).await?;
     if matches!(t.status_category.as_str(), "resolved" | "waiting_client") {
         let board: Uuid = sqlx::query_scalar("SELECT board_id FROM tickets WHERE id = $1").bind(id).fetch_one(&mut *tx).await?;
         if let Some(s) = tickets::status_of(&mut tx, board, "open").await? {
