@@ -50,6 +50,12 @@ mod shell_ws;
 mod state;
 mod storage;
 mod tickets;
+// Ticket rules (T3).
+mod ticket_approvals;
+mod ticket_mail;
+mod ticket_pools;
+mod ticket_recurring;
+mod ticket_rules;
 mod vault;
 mod params;
 mod totp;
@@ -423,6 +429,7 @@ async fn serve(db: sqlx::PgPool, args: ServeArgs) -> Result<()> {
     tokio::spawn(security::rollout_loop(state.clone()));
     tokio::spawn(email::poll_loop(state.clone(), args.mail_poll_secs));
     tokio::spawn(sla::run(state.clone()));
+    tokio::spawn(ticket_rules::run(state.clone()));
     tokio::spawn(accounting::run(state.clone()));
     tokio::spawn(metrics::probe_pool(state.clone()));
     tokio::spawn(updates::run(state.clone()));
