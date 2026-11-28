@@ -8,8 +8,8 @@
 //! [`crate::markdown`] and wrapped in the branded layout ([`layout`]) with a plain-text twin.
 //!
 //! [`send_for_ticket`] is the one entry point for "send template X about ticket T to these
-//! people": status notifications ([`drain_status_mail`]), and the rules and approvals of the
-//! later tracks, use it. Client-facing recipients (the contact, the CC list, plain addresses)
+//! people": status notifications ([`drain_status_mail`]), the rules, the waiting-on-client
+//! sweep and approvals use it. Client-facing recipients (the contact, the CC list, plain addresses)
 //! share one threaded message; each technician gets their own.
 
 use std::collections::BTreeMap;
@@ -640,7 +640,7 @@ pub async fn people(st: &AppState, ticket_id: Uuid) -> Result<People> {
 /// A disabled template sends nothing. `purpose` is recorded on `email_messages` (`status`,
 /// `reminder`, `approval`, …). Returns the queued message ids.
 ///
-/// This is the function for the rules and approvals (T3): e.g. an approval request is
+/// The rules and approvals use it: e.g. an approval request is
 /// `send_for_ticket(st, t, "approval_request", &[Recipient::Address(a)], &vars, "approval", None)`
 /// with `approver.name`, `approval.approve_url` and `approval.reject_url` in `vars`.
 pub async fn send_for_ticket(

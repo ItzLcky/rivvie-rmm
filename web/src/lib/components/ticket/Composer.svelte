@@ -8,11 +8,12 @@
 	import { askCascade } from '#lib/servicedesk/core.svelte.js';
 	import { clearDraft, composerBus, loadDraft, saveDraft, type ComposeMode } from '#lib/servicedesk/comms.svelte.js';
 	import { imageMarkdown, renderTicketMd } from '#lib/servicedesk/markdown.js';
+	import { allowedStatuses } from '#lib/servicedesk/rules.js';
 	import { DONE, isImage, ticketMeta } from '#lib/servicedesk/tickets.svelte.js';
 	import { resource } from '#lib/resource.svelte.js';
 	import { can, company, session } from '#lib/session.svelte.js';
 	import { toast } from '#lib/toast.svelte.js';
-	import type { CannedResponse, EventSent, KbArticle, Page, Priority, StatusCategory, Technician, Ticket, TicketAttachment, TicketDetail } from '#lib/types.js';
+	import type { CannedResponse, EventSent, KbArticle, Page, Priority, StatusCategory, Technician, Ticket, TicketAttachment, TicketDetail, TicketWorkflow } from '#lib/types.js';
 	import type { TicketRef } from '#lib/work/types.js';
 	import Button from '#lib/ui/Button.svelte';
 	import Checkbox from '#lib/ui/Checkbox.svelte';
@@ -36,8 +37,12 @@
 
 	const canned = resource(() => (can('technician') ? api.get<CannedResponse[]>('/canned-responses') : Promise.resolve([])));
 	let techs = $state<Technician[]>([]);
+	let workflow = $state<TicketWorkflow | undefined>(undefined);
 	$effect(() => {
-		ticketMeta().then((m) => (techs = m.technicians));
+		ticketMeta().then((m) => {
+			techs = m.technicians;
+			workflow = m.workflow;
+		});
 	});
 
 	const draft = untrack(() => loadDraft(t.id));
@@ -403,7 +408,7 @@
 	const empty = $derived(!body.trim() && (!files.length || mode === 'resolution' || mode === 'forward'));
 	const moreItems = $derived<MenuItem[]>([
 		{ heading: mode === 'reply' ? 'Send and set status' : mode === 'forward' ? 'Send and set status' : 'Save and set status' },
-		...t.statuses.filter((s) => s.id !== t.status_id).map((s) => ({ label: s.name, onSelect: () => void send(undefined, { statusId: s.id }) })),
+		...allowedStatuses(workflow, t.board_id, t.status_id, t.statuses, can('admin')).filter((s) => s.id !== t.status_id).map((s) => ({ label: s.name, onSelect: () => void send(undefined, { statusId: s.id }) })),
 		{ separator: true },
 		{ label: mode === 'note' ? 'Add and log time' : 'Send and log time', icon: Clock, onSelect: () => void send(undefined, { logTime: true }) }
 	]);

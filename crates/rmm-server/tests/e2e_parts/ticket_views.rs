@@ -101,7 +101,7 @@ async fn ticket_views(url: &str, admin: &Api, db: &sqlx::PgPool, a_id: &str, b_i
     let (s, _) = admin.call(Method::PUT, &format!("/tickets/{t1}/tags"), Some(json!({ "tag_ids": [uuid::Uuid::new_v4()] }))).await;
     assert_eq!(s, StatusCode::NOT_FOUND);
 
-    // --- custom fields: ticket fields only (none exist until T4 adds the definitions) ----------------
+    // --- custom fields: the list's field values and filter, on a field of its own -------------------
     let agent_field = admin.post("/custom-fields", json!({ "entity": "agent", "name": "views_asset", "label": "Asset", "kind": "text" })).await;
     let (s, v) = admin.call(Method::GET, &format!("/tickets?{board_q}&cf={}", agent_field["id"].as_str().unwrap()), None).await;
     assert_eq!(s, StatusCode::BAD_REQUEST, "an agent field: {v}");

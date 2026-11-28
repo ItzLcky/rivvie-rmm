@@ -228,7 +228,6 @@
 					{#if width === 'wide'}<Tabs label="Ticket" items={tabs} value={tab} onchange={showTab} class="print:hidden" />{/if}
 					{#if tab === 'conversation'}
 						<PinnedSummary {t} {tech} onchange={() => res.reload()} />
-						<!-- T1 owns Timeline and Composer: mounted here with their props unchanged. -->
 						<Timeline {t} {tech} />
 						<div bind:this={timelineEnd}></div>
 						{#if tech && !t.merged_into}

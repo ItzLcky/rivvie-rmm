@@ -33,6 +33,9 @@ pub struct BoardOut {
     waiting_close: bool,
     mailbox_id: Option<Uuid>,
     archived: bool,
+    /// New unassigned tickets get an owner from this pool (T3).
+    default_pool_id: Option<Uuid>,
+    default_pool_name: Option<String>,
 }
 
 #[derive(Serialize, sqlx::FromRow)]
@@ -70,7 +73,7 @@ pub async fn boards(db: &sqlx::PgPool, scope: Option<&[Uuid]>) -> sqlx::Result<V
                   WHERE t.board_id = b.id AND s.category NOT IN ('resolved', 'closed') AND t.merged_into IS NULL
                     AND ($1::uuid[] IS NULL OR t.client_id = ANY($1))) AS open_tickets,
                 b.default_team_id, b.notify_channel_ids, b.auto_close_days, b.waiting_remind_days, b.waiting_reminders, b.waiting_close,
-                b.mailbox_id, b.archived
+                b.mailbox_id, b.archived, b.default_pool_id, (SELECT p.name FROM assignment_pools p WHERE p.id = b.default_pool_id) AS default_pool_name
            FROM boards b ORDER BY b.position, lower(b.name)",
     )
     .bind(scope)

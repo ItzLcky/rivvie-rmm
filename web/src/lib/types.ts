@@ -296,6 +296,8 @@ export interface BoardStatus extends Partial<StatusOptions> { id: string; name: 
 export interface Board extends Partial<BoardOptions> {
 	id: string; name: string; description: string; position: number; statuses: BoardStatus[]; open_tickets: number;
 	default_team_id: string | null; notify_channel_ids: string[];
+	/** New unassigned tickets get an owner from this pool. Older servers: absent. */
+	default_pool_id?: string | null; default_pool_name?: string | null;
 }
 export interface Team { id: string; name: string; member_ids: string[]; open_tickets: number }
 export interface TicketType extends Partial<TypeOptions> { id: string; name: string; position: number }

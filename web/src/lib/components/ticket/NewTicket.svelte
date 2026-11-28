@@ -129,6 +129,8 @@
 	const levelsOf = $derived(
 		[null, ...path].slice(0, 3).map((parent, i) => ({ parent, value: path[i] ?? '', options: usable.filter((c) => c.parent_id === parent) })).filter((l) => l.options.length)
 	);
+	// Left unassigned, a board with a default pool gives the ticket an owner from it.
+	const poolName = $derived(mode === 'call' ? null : (meta?.boards.find((b) => b.id === boardId)?.default_pool_name ?? null));
 	const defs = $derived(fieldsFor(meta?.custom_fields ?? [], boardId, typeId || null));
 	const shownDefs = $derived(mode === 'call' ? defs.filter((f) => f.required_on === 'create') : defs);
 	const missing = $derived(defs.filter((f) => f.required_on === 'create' && (fields[f.name] === null || fields[f.name] === undefined || fields[f.name] === '')));
@@ -392,7 +394,7 @@
 					<Select id="nt-board" class="w-full" value={boardId} onchange={(e) => changeBoard(e.currentTarget.value)} options={boards.map((b) => ({ value: b.id, label: b.name }))} />
 				</Field>
 				<Field label="Owner" id="nt-assignee">
-					<Select id="nt-assignee" class="w-full" bind:value={assigneeId} options={[{ value: '', label: 'Unassigned' }, ...techs.map((t) => ({ value: t.id, label: t.name }))]} />
+					<Select id="nt-assignee" class="w-full" bind:value={assigneeId} options={[{ value: '', label: poolName ? `The board's pool (${poolName})` : 'Unassigned' }, ...techs.map((t) => ({ value: t.id, label: t.name }))]} />
 				</Field>
 				<Field label="Impact" id="nt-impact">
 					<Select id="nt-impact" class="w-full" bind:value={impact} options={[{ value: '', label: '–' }, ...levels.map((l) => ({ value: l.value, label: l.label }))]} />
