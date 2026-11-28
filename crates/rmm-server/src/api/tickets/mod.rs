@@ -26,6 +26,12 @@ mod list;
 mod meta;
 mod people;
 mod update;
+// Ticket views (T2).
+mod export;
+mod filters;
+mod kanban;
+mod reads;
+mod tags;
 
 pub use bulk::*;
 pub use create::*;
@@ -36,6 +42,12 @@ pub use list::*;
 pub use meta::*;
 pub use people::*;
 pub use update::*;
+// Ticket views (T2).
+pub use export::*;
+pub use filters::*;
+pub use kanban::*;
+pub use reads::*;
+pub use tags::*;
 
 #[derive(Serialize, sqlx::FromRow)]
 pub struct TicketRow {
@@ -115,6 +127,20 @@ pub struct TicketRow {
     contact_vip: bool,
     /// Technicians working it besides the assignee: `[{id, name}]`.
     resources: Value,
+    // Ticket views (T2).
+    /// `[{id, name, color}]`.
+    tags: Value,
+    has_attachments: bool,
+    /// The ticket's custom field values, by field id.
+    custom_fields: Value,
+    /// The list's markers (selected by the list, kanban and export only): the client wrote since
+    /// the owner last looked; who wrote the last public message (`client` or `us`), and when.
+    #[sqlx(default)]
+    unread: bool,
+    #[sqlx(default)]
+    last_reply_by: Option<String>,
+    #[sqlx(default)]
+    last_reply_at: Option<DateTime<Utc>>,
     #[sqlx(default)]
     #[serde(skip)]
     sort_key: String,
@@ -151,7 +177,11 @@ const COLS: &str = "t.id, t.number, t.subject, t.client_id, c.name AS client_nam
      (SELECT coalesce(sum(te.minutes), 0) FROM time_entries te WHERE te.ticket_id = t.id)::bigint AS minutes_logged,
      t.contract_id, ct.name AS contract_name, t.billing, t.resolution, t.cc, t.reopens, t.board_rank, coalesce(co.vip, false) AS contact_vip,
      coalesce((SELECT jsonb_agg(jsonb_build_object('id', ru.id, 'name', ru.name) ORDER BY lower(ru.name))
-                 FROM ticket_assignees r JOIN users ru ON ru.id = r.user_id WHERE r.ticket_id = t.id), '[]') AS resources";
+                 FROM ticket_assignees r JOIN users ru ON ru.id = r.user_id WHERE r.ticket_id = t.id), '[]') AS resources,
+     coalesce((SELECT jsonb_agg(jsonb_build_object('id', tg.id, 'name', tg.name, 'color', tg.color) ORDER BY lower(tg.name))
+                 FROM ticket_tags tt JOIN tags tg ON tg.id = tt.tag_id WHERE tt.ticket_id = t.id), '[]') AS tags,
+     EXISTS (SELECT 1 FROM ticket_attachments ta WHERE ta.ticket_id = t.id) AS has_attachments,
+     coalesce((SELECT jsonb_object_agg(v.field_id, v.value) FROM custom_field_values v WHERE v.ticket_id = t.id), '{}') AS custom_fields";
 const FROM: &str = "FROM tickets t JOIN boards b ON b.id = t.board_id JOIN board_statuses bs ON bs.id = t.status_id
      LEFT JOIN clients c ON c.id = t.client_id LEFT JOIN sites si ON si.id = t.site_id LEFT JOIN contacts co ON co.id = t.contact_id
      LEFT JOIN ticket_types ty ON ty.id = t.type_id LEFT JOIN users ua ON ua.id = t.assignee_id
