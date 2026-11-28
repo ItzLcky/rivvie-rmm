@@ -26,6 +26,10 @@ mod list;
 mod meta;
 mod people;
 mod update;
+// Ticket workspace (T4).
+mod alert_notes;
+mod presence;
+mod workspace;
 
 pub use bulk::*;
 pub use create::*;
@@ -36,6 +40,9 @@ pub use list::*;
 pub use meta::*;
 pub use people::*;
 pub use update::*;
+pub use alert_notes::*;
+pub use presence::*;
+pub use workspace::*;
 
 #[derive(Serialize, sqlx::FromRow)]
 pub struct TicketRow {

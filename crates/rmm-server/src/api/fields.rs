@@ -1,5 +1,9 @@
-//! Custom fields: admin-defined fields on agents, clients and sites, and their values
-//! (migration 0029, docs/design/fields.md; script output → field is in `crate::fields`).
+//! Custom fields: admin-defined fields on agents, clients, sites and tickets, and their values
+//! (migrations 0029 and 0057, docs/design/fields.md; script output → field is in `crate::fields`).
+//!
+//! Ticket fields are scoped by board and ticket type, can be required when a ticket is opened or
+//! before it is resolved, and can be shown to (and edited by) the client in the portal. Their
+//! values are read and written with the ticket (`GET/PUT /tickets/{id}/fields`, and on create).
 //!
 //! Definitions are admin-only. A definition limited to one client is invisible to people who
 //! can't see that client, and applies only to that client's agents and sites. Values follow the
@@ -35,6 +39,7 @@ pub enum Entity {
     Agent,
     Client,
     Site,
+    Ticket,
 }
 
 impl Entity {
@@ -43,7 +48,8 @@ impl Entity {
             "agent" => Ok(Entity::Agent),
             "client" => Ok(Entity::Client),
             "site" => Ok(Entity::Site),
-            _ => Err(bad("entity must be agent, client or site")),
+            "ticket" => Ok(Entity::Ticket),
+            _ => Err(bad("entity must be agent, client, site or ticket")),
         }
     }
     fn as_str(self) -> &'static str {
@@ -51,6 +57,7 @@ impl Entity {
             Entity::Agent => "agent",
             Entity::Client => "client",
             Entity::Site => "site",
+            Entity::Ticket => "ticket",
         }
     }
     /// The `custom_field_values` column holding this entity's id.
@@ -59,6 +66,7 @@ impl Entity {
             Entity::Agent => "agent_id",
             Entity::Client => "client_id",
             Entity::Site => "site_id",
+            Entity::Ticket => "ticket_id",
         }
     }
     /// The entity's client, if it exists and `u` may see it.
@@ -67,6 +75,8 @@ impl Entity {
             Entity::Agent => super::access::agent(st, u, id).await,
             Entity::Site => super::access::site(st, u, id).await,
             Entity::Client => super::access::client(u, id).map(|()| id),
+            // Ticket values go through `ticket_values` / `set_ticket_values`; a triage ticket has no client.
+            Entity::Ticket => super::tickets::visible(st, u, id).await.map(Option::unwrap_or_default),
         }
     }
 }
@@ -90,11 +100,19 @@ pub struct FieldDef {
     position: i32,
     /// Entities with a value for it.
     in_use: i64,
+    /// Tickets only: the boards and types it applies to (empty: all).
+    board_ids: Vec<Uuid>,
+    type_ids: Vec<Uuid>,
+    /// Tickets only: never, create or resolve.
+    required_on: String,
+    portal_visible: bool,
+    portal_editable: bool,
 }
 
 const DEF_SELECT: &str = "SELECT f.id, f.entity, f.name, f.label, f.description, f.kind, f.options, f.client_id, c.name AS client_name,
        f.script_writable, f.position,
-       (SELECT count(*) FROM custom_field_values v WHERE v.field_id = f.id) AS in_use
+       (SELECT count(*) FROM custom_field_values v WHERE v.field_id = f.id) AS in_use,
+       f.board_ids, f.type_ids, f.required_on, f.portal_visible, f.portal_editable
   FROM custom_fields f LEFT JOIN clients c ON c.id = f.client_id";
 
 #[derive(Deserialize)]
@@ -180,6 +198,67 @@ pub struct NewDef {
     script_writable: bool,
     #[serde(default)]
     position: i32,
+    #[serde(default)]
+    board_ids: Vec<Uuid>,
+    #[serde(default)]
+    type_ids: Vec<Uuid>,
+    required_on: Option<String>,
+    #[serde(default)]
+    portal_visible: bool,
+    #[serde(default)]
+    portal_editable: bool,
+}
+
+/// A ticket field's scope and rules, checked: the boards and types exist, `required_on` is
+/// known, and an editable field is also visible. Other entities can't have any of it.
+struct TicketScope {
+    board_ids: Vec<Uuid>,
+    type_ids: Vec<Uuid>,
+    required_on: String,
+    portal_visible: bool,
+    portal_editable: bool,
+}
+
+async fn ticket_scope(db: &sqlx::PgPool, entity: Entity, s: TicketScope) -> ApiResult<TicketScope> {
+    if entity != Entity::Ticket {
+        if !s.board_ids.is_empty() || !s.type_ids.is_empty() || s.required_on != "never" || s.portal_visible || s.portal_editable {
+            return Err(bad("boards, types, required and portal settings are for ticket fields"));
+        }
+        return Ok(s);
+    }
+    if !matches!(s.required_on.as_str(), "never" | "create" | "resolve") {
+        return Err(bad("required_on must be never, create or resolve"));
+    }
+    if s.portal_editable && !s.portal_visible {
+        return Err(bad("a field the client can edit must be visible to them"));
+    }
+    let dedup = |v: Vec<Uuid>| {
+        let mut out: Vec<Uuid> = vec![];
+        for x in v {
+            if !out.contains(&x) {
+                out.push(x);
+            }
+        }
+        out
+    };
+    let (board_ids, type_ids) = (dedup(s.board_ids), dedup(s.type_ids));
+    if board_ids.len() > 50 || type_ids.len() > 50 {
+        return Err(bad("at most 50 boards and 50 types"));
+    }
+    let (boards, types): (i64, i64) = sqlx::query_as(
+        "SELECT (SELECT count(*) FROM boards WHERE id = ANY($1)), (SELECT count(*) FROM ticket_types WHERE id = ANY($2))",
+    )
+    .bind(&board_ids)
+    .bind(&type_ids)
+    .fetch_one(db)
+    .await?;
+    if boards as usize != board_ids.len() {
+        return Err(ApiError::NotFound("board"));
+    }
+    if types as usize != type_ids.len() {
+        return Err(ApiError::NotFound("ticket type"));
+    }
+    Ok(TicketScope { board_ids, type_ids, ..s })
 }
 
 pub async fn create_def(State(st): State<Arc<AppState>>, u: User, Json(b): Json<NewDef>) -> ApiResult<Json<FieldDef>> {
@@ -196,6 +275,21 @@ pub async fn create_def(State(st): State<Arc<AppState>>, u: User, Json(b): Json<
     if b.client_id.is_some() && entity == Entity::Client {
         return Err(bad("a client field can't be limited to a client"));
     }
+    if b.client_id.is_some() && entity == Entity::Ticket {
+        return Err(bad("a ticket field can't be limited to a client; limit it to boards or types"));
+    }
+    let scope = ticket_scope(
+        &st.db,
+        entity,
+        TicketScope {
+            board_ids: b.board_ids.clone(),
+            type_ids: b.type_ids.clone(),
+            required_on: b.required_on.clone().unwrap_or_else(|| "never".into()),
+            portal_visible: b.portal_visible,
+            portal_editable: b.portal_editable,
+        },
+    )
+    .await?;
     if b.script_writable && entity != Entity::Agent {
         return Err(bad("only agent fields can be set by scripts"));
     }
@@ -214,8 +308,9 @@ pub async fn create_def(State(st): State<Arc<AppState>>, u: User, Json(b): Json<
     let description = clean_description(&b.description)?;
     let id = Uuid::new_v4();
     sqlx::query(
-        "INSERT INTO custom_fields (id, entity, name, label, description, kind, options, client_id, script_writable, position, created_by)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)",
+        "INSERT INTO custom_fields (id, entity, name, label, description, kind, options, client_id, script_writable, position, created_by,
+                                    board_ids, type_ids, required_on, portal_visible, portal_editable)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)",
     )
     .bind(id)
     .bind(entity.as_str())
@@ -228,6 +323,11 @@ pub async fn create_def(State(st): State<Arc<AppState>>, u: User, Json(b): Json<
     .bind(b.script_writable)
     .bind(b.position.clamp(-1000, 1000))
     .bind(u.id)
+    .bind(&scope.board_ids)
+    .bind(&scope.type_ids)
+    .bind(&scope.required_on)
+    .bind(scope.portal_visible)
+    .bind(scope.portal_editable)
     .execute(&st.db)
     .await
     .map_err(|e| match e {
@@ -239,7 +339,9 @@ pub async fn create_def(State(st): State<Arc<AppState>>, u: User, Json(b): Json<
         Some(u.id),
         "custom_field.create",
         Some(("custom_field", id)),
-        json!({ "entity": entity.as_str(), "name": name, "kind": b.kind, "client_id": b.client_id, "script_writable": b.script_writable }),
+        json!({ "entity": entity.as_str(), "name": name, "kind": b.kind, "client_id": b.client_id, "script_writable": b.script_writable,
+                "board_ids": scope.board_ids, "type_ids": scope.type_ids, "required_on": scope.required_on,
+                "portal_visible": scope.portal_visible, "portal_editable": scope.portal_editable }),
     )
     .await;
     Ok(Json(get_def(&st, &u, id).await?))
@@ -252,6 +354,11 @@ pub struct EditDef {
     options: Option<Vec<String>>,
     script_writable: Option<bool>,
     position: Option<i32>,
+    board_ids: Option<Vec<Uuid>>,
+    type_ids: Option<Vec<Uuid>>,
+    required_on: Option<String>,
+    portal_visible: Option<bool>,
+    portal_editable: Option<bool>,
 }
 
 /// What can change after creation. The name, type, entity and client are fixed: values are
@@ -265,9 +372,22 @@ pub async fn update_def(State(st): State<Arc<AppState>>, u: User, Path(id): Path
     if b.script_writable == Some(true) && cur.entity != "agent" {
         return Err(bad("only agent fields can be set by scripts"));
     }
+    let scope = ticket_scope(
+        &st.db,
+        Entity::parse(&cur.entity)?,
+        TicketScope {
+            board_ids: b.board_ids.clone().unwrap_or(cur.board_ids),
+            type_ids: b.type_ids.clone().unwrap_or(cur.type_ids),
+            required_on: b.required_on.clone().unwrap_or(cur.required_on),
+            portal_visible: b.portal_visible.unwrap_or(cur.portal_visible),
+            portal_editable: b.portal_editable.unwrap_or(cur.portal_editable),
+        },
+    )
+    .await?;
     sqlx::query(
         "UPDATE custom_fields SET label = coalesce($2, label), description = coalesce($3, description), options = coalesce($4, options),
-                script_writable = coalesce($5, script_writable), position = coalesce($6, position) WHERE id = $1",
+                script_writable = coalesce($5, script_writable), position = coalesce($6, position),
+                board_ids = $7, type_ids = $8, required_on = $9, portal_visible = $10, portal_editable = $11 WHERE id = $1",
     )
     .bind(id)
     .bind(&label)
@@ -275,6 +395,11 @@ pub async fn update_def(State(st): State<Arc<AppState>>, u: User, Path(id): Path
     .bind(&options)
     .bind(b.script_writable)
     .bind(b.position.map(|p| p.clamp(-1000, 1000)))
+    .bind(&scope.board_ids)
+    .bind(&scope.type_ids)
+    .bind(&scope.required_on)
+    .bind(scope.portal_visible)
+    .bind(scope.portal_editable)
     .execute(&st.db)
     .await?;
     auth::audit(
@@ -282,7 +407,9 @@ pub async fn update_def(State(st): State<Arc<AppState>>, u: User, Path(id): Path
         Some(u.id),
         "custom_field.update",
         Some(("custom_field", id)),
-        json!({ "name": cur.name, "label": label, "options": options, "script_writable": b.script_writable }),
+        json!({ "name": cur.name, "label": label, "options": options, "script_writable": b.script_writable,
+                "board_ids": b.board_ids, "type_ids": b.type_ids, "required_on": b.required_on,
+                "portal_visible": b.portal_visible, "portal_editable": b.portal_editable }),
     )
     .await;
     Ok(Json(get_def(&st, &u, id).await?))
@@ -433,6 +560,194 @@ pub async fn set_site_values(State(st): State<Arc<AppState>>, u: User, Path(id):
 }
 
 // ---------------------------------------------------------------------------
+// Ticket fields
+// ---------------------------------------------------------------------------
+
+/// Ticket field definitions, for `/tickets/meta` (the list's columns and filters, rules, the
+/// portal and the new-ticket form read them from there).
+pub async fn ticket_defs(db: &sqlx::PgPool) -> sqlx::Result<Vec<FieldDef>> {
+    sqlx::query_as(AssertSqlSafe(format!("{DEF_SELECT} WHERE f.entity = 'ticket' ORDER BY f.position, lower(f.label)"))).fetch_all(db).await
+}
+
+/// A ticket field with the ticket's value.
+#[derive(Serialize, sqlx::FromRow)]
+pub struct TicketFieldValue {
+    field_id: Uuid,
+    name: String,
+    label: String,
+    description: String,
+    kind: String,
+    options: Vec<String>,
+    required_on: String,
+    portal_visible: bool,
+    portal_editable: bool,
+    /// False when the ticket's board or type is outside the field's scope (it moved since the
+    /// value was set): shown so the value isn't lost from sight, but not required.
+    applies: bool,
+    value: Option<Value>,
+    updated_at: Option<DateTime<Utc>>,
+    updated_by_name: Option<String>,
+}
+
+/// `$2` board, `$3` type: whether field `f` applies to a ticket on them.
+const TICKET_APPLIES: &str =
+    "((cardinality(f.board_ids) = 0 OR $2 = ANY(f.board_ids)) AND (cardinality(f.type_ids) = 0 OR coalesce($3 = ANY(f.type_ids), false)))";
+
+/// The fields that apply to a ticket on `board` with `kind`, and any others it has a value for.
+pub(crate) async fn ticket_values(db: &mut sqlx::PgConnection, ticket: Uuid, board: Uuid, kind: Option<Uuid>) -> sqlx::Result<Vec<TicketFieldValue>> {
+    sqlx::query_as(AssertSqlSafe(format!(
+        "SELECT f.id AS field_id, f.name, f.label, f.description, f.kind, f.options, f.required_on, f.portal_visible, f.portal_editable,
+                {TICKET_APPLIES} AS applies, v.value, v.updated_at, u.name AS updated_by_name
+           FROM custom_fields f
+           LEFT JOIN custom_field_values v ON v.field_id = f.id AND v.ticket_id = $1
+           LEFT JOIN users u ON u.id = v.updated_by
+          WHERE f.entity = 'ticket' AND ({TICKET_APPLIES} OR v.value IS NOT NULL)
+          ORDER BY f.position, lower(f.label)"
+    )))
+    .bind(ticket)
+    .bind(board)
+    .bind(kind)
+    .fetch_all(&mut *db)
+    .await
+}
+
+/// One stored change: (label, name, from, to).
+pub(crate) type FieldChange = (String, String, Option<Value>, Option<Value>);
+
+/// Checks every value against the ticket's fields, then stores them. Only fields that apply
+/// can be set; one that no longer applies can still be cleared. Nothing is stored when one
+/// value is wrong.
+pub(crate) async fn store_ticket_values(
+    db: &mut sqlx::PgConnection,
+    u: &User,
+    ticket: Uuid,
+    board: Uuid,
+    kind: Option<Uuid>,
+    values: &Map<String, Value>,
+) -> ApiResult<Vec<FieldChange>> {
+    if values.len() > MAX_FIELDS as usize {
+        return Err(bad("values name at most 100 fields"));
+    }
+    let current = ticket_values(db, ticket, board, kind).await?;
+    let by_name: HashMap<&str, &TicketFieldValue> = current.iter().map(|f| (f.name.as_str(), f)).collect();
+    let mut changes: Vec<(&TicketFieldValue, Option<Value>)> = Vec::new();
+    for (name, input) in values {
+        let f = by_name.get(name.as_str()).ok_or_else(|| bad(format!("this ticket has no field named {name}")))?;
+        let new = coerce(&f.kind, &f.options, input).map_err(|e| bad(format!("{}: {e}", f.label)))?;
+        if new.is_some() && !f.applies {
+            return Err(bad(format!("{} doesn't apply to this ticket's board or type", f.label)));
+        }
+        if new != f.value {
+            changes.push((f, new));
+        }
+    }
+    let source = if u.api_key.is_some() { "api" } else { "user" };
+    let mut out = vec![];
+    for (f, new) in changes {
+        match &new {
+            Some(v) => {
+                sqlx::query(
+                    "INSERT INTO custom_field_values (field_id, ticket_id, value, source, updated_by, updated_at) VALUES ($1, $2, $3, $4, $5, now())
+                     ON CONFLICT (ticket_id, field_id) WHERE ticket_id IS NOT NULL
+                     DO UPDATE SET value = $3, source = $4, updated_by = $5, updated_at = now()",
+                )
+                .bind(f.field_id)
+                .bind(ticket)
+                .bind(v)
+                .bind(source)
+                .bind(u.id)
+                .execute(&mut *db)
+                .await?;
+            }
+            None => {
+                sqlx::query("DELETE FROM custom_field_values WHERE field_id = $1 AND ticket_id = $2").bind(f.field_id).bind(ticket).execute(&mut *db).await?;
+            }
+        }
+        out.push((f.label.clone(), f.name.clone(), f.value.clone(), new));
+    }
+    Ok(out)
+}
+
+/// Labels of the fields the ticket still needs before `stage` (create, or resolve: which also
+/// counts the fields required on create).
+pub(crate) async fn missing_required(db: &mut sqlx::PgConnection, ticket: Uuid, stage: &str) -> sqlx::Result<Vec<String>> {
+    let (board, kind): (Uuid, Option<Uuid>) =
+        sqlx::query_as("SELECT board_id, type_id FROM tickets WHERE id = $1").bind(ticket).fetch_one(&mut *db).await?;
+    let stages: &[&str] = if stage == "create" { &["create"] } else { &["create", "resolve"] };
+    Ok(ticket_values(db, ticket, board, kind)
+        .await?
+        .into_iter()
+        .filter(|f| f.applies && f.value.is_none() && stages.contains(&f.required_on.as_str()))
+        .map(|f| f.label)
+        .collect())
+}
+
+/// "PO number and Asset tag".
+fn and_list(labels: &[String]) -> String {
+    match labels {
+        [] => String::new(),
+        [one] => one.clone(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+    }
+}
+
+/// Moving into a resolved or closed status needs the required fields filled in (a 400 naming
+/// them, with `field: custom_fields`).
+pub(crate) async fn resolve_gate(db: &mut sqlx::PgConnection, ticket: Uuid, status: Uuid) -> ApiResult<()> {
+    let category: Option<String> = sqlx::query_scalar("SELECT category FROM board_statuses WHERE id = $1").bind(status).fetch_optional(&mut *db).await?;
+    if !category.is_some_and(|c| crate::tickets::DONE.contains(&c.as_str())) {
+        return Ok(());
+    }
+    let missing = missing_required(db, ticket, "resolve").await?;
+    if missing.is_empty() {
+        return Ok(());
+    }
+    Err(ApiError::Field("custom_fields", format!("fill in {} before resolving the ticket", and_list(&missing))))
+}
+
+/// A ticket just opened has the fields required on create (a 400 naming them).
+pub(crate) async fn create_gate(db: &mut sqlx::PgConnection, ticket: Uuid) -> ApiResult<()> {
+    let missing = missing_required(db, ticket, "create").await?;
+    if missing.is_empty() {
+        return Ok(());
+    }
+    Err(ApiError::Field("custom_fields", format!("fill in {}", and_list(&missing))))
+}
+
+/// `GET /tickets/{id}/fields`.
+pub async fn get_ticket_values(State(st): State<Arc<AppState>>, u: User, Path(id): Path<Uuid>) -> ApiResult<Json<Vec<TicketFieldValue>>> {
+    super::tickets::visible(&st, &u, id).await?;
+    let mut db = st.db.acquire().await?;
+    let (board, kind): (Uuid, Option<Uuid>) = sqlx::query_as("SELECT board_id, type_id FROM tickets WHERE id = $1").bind(id).fetch_one(&mut *db).await?;
+    Ok(Json(ticket_values(&mut db, id, board, kind).await?))
+}
+
+/// `PUT /tickets/{id}/fields`: field name → value (`null` or `""` clears); fields not named are
+/// left alone. Each change is on the timeline.
+pub async fn set_ticket_values(State(st): State<Arc<AppState>>, u: User, Path(id): Path<Uuid>, Json(b): Json<SetValues>) -> ApiResult<Json<Vec<TicketFieldValue>>> {
+    u.require(Role::Technician)?;
+    super::tickets::visible(&st, &u, id).await?;
+    if b.values.is_empty() {
+        return Err(bad("values must name 1-100 fields"));
+    }
+    let mut tx = st.db.begin().await?;
+    sqlx::query("SELECT 1 FROM tickets WHERE id = $1 FOR UPDATE").bind(id).execute(&mut *tx).await?;
+    let (board, kind): (Uuid, Option<Uuid>) = sqlx::query_as("SELECT board_id, type_id FROM tickets WHERE id = $1").bind(id).fetch_one(&mut *tx).await?;
+    let changes = store_ticket_values(&mut tx, &u, id, board, kind, &b.values).await?;
+    let author = crate::tickets::Author::user(u.id);
+    for (label, name, from, to) in &changes {
+        crate::tickets::add_event(&mut tx, id, "change", false, &author, "", json!({ "field": label, "custom_field": name, "from": from, "to": to }))
+            .await?;
+    }
+    let out = ticket_values(&mut tx, id, board, kind).await?;
+    tx.commit().await?;
+    if !changes.is_empty() {
+        crate::tickets::announce(&st, id).await;
+    }
+    Ok(Json(out))
+}
+
+// ---------------------------------------------------------------------------
 // The agents list filter
 // ---------------------------------------------------------------------------
 
@@ -477,6 +792,13 @@ mod tests {
     }
 
     #[test]
+    fn listing_labels() {
+        assert_eq!(and_list(&[]), "");
+        assert_eq!(and_list(&["PO".into()]), "PO");
+        assert_eq!(and_list(&["PO".into(), "Asset".into(), "Room".into()]), "PO, Asset and Room");
+    }
+
+    #[test]
     fn labels() {
         assert_eq!(clean_label(" Warranty end ").unwrap(), "Warranty end");
         assert!(clean_label("").is_err());
@@ -487,6 +809,7 @@ mod tests {
     #[test]
     fn entities() {
         assert!(Entity::parse("agent").is_ok() && Entity::parse("site").is_ok() && Entity::parse("client").is_ok());
-        assert!(Entity::parse("ticket").is_err());
+        assert!(Entity::parse("ticket").is_ok());
+        assert!(Entity::parse("contact").is_err());
     }
 }

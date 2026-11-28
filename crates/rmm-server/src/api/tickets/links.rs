@@ -350,3 +350,134 @@ pub async fn split(State(st): State<Arc<AppState>>, u: User, Path(id): Path<Uuid
     tickets::announce(&st, created.id).await;
     Ok(Json(fetch(&st, &u, created.id).await?))
 }
+
+// ---------------------------------------------------------------------------
+// Ticket links: related to, duplicate of, caused by, blocks
+// ---------------------------------------------------------------------------
+
+pub const LINK_KINDS: &[&str] = &["related", "duplicate", "caused_by", "blocks"];
+
+/// How a link reads from one side: `outgoing` is the ticket that made it.
+pub fn link_label(kind: &str, outgoing: bool) -> &'static str {
+    match (kind, outgoing) {
+        ("duplicate", true) => "Duplicate of",
+        ("duplicate", false) => "Duplicated by",
+        ("caused_by", true) => "Caused by",
+        ("caused_by", false) => "Causes",
+        ("blocks", true) => "Blocks",
+        ("blocks", false) => "Blocked by",
+        _ => "Related to",
+    }
+}
+
+#[derive(Deserialize)]
+pub struct TicketLinkIn {
+    /// The other ticket, by id or by number.
+    other_id: Option<Uuid>,
+    number: Option<i64>,
+    #[serde(default = "related")]
+    kind: String,
+}
+
+fn related() -> String {
+    "related".into()
+}
+
+/// `POST /tickets/{id}/links`: links two tickets the user can see (one link per pair; linking
+/// again replaces the kind). Both timelines note it.
+pub async fn link_ticket(State(st): State<Arc<AppState>>, u: User, Path(id): Path<Uuid>, Json(b): Json<TicketLinkIn>) -> ApiResult<Json<Value>> {
+    u.require(Role::Technician)?;
+    if !LINK_KINDS.contains(&b.kind.as_str()) {
+        return Err(ApiError::BadRequest(format!("kind must be one of {}", LINK_KINDS.join(", "))));
+    }
+    let this = fetch(&st, &u, id).await?;
+    let other = match (b.other_id, b.number) {
+        (Some(o), _) => o,
+        (None, Some(n)) => sqlx::query_scalar("SELECT id FROM tickets WHERE number = $1").bind(n).fetch_optional(&st.db).await?.ok_or(ApiError::NotFound("ticket"))?,
+        (None, None) => return Err(ApiError::BadRequest("name the other ticket (other_id or number)".into())),
+    };
+    if other == id {
+        return Err(ApiError::BadRequest("a ticket can't be linked to itself".into()));
+    }
+    let that = fetch(&st, &u, other).await?;
+    let author = Author::user(u.id);
+    let mut tx = st.db.begin().await?;
+    sqlx::query("SELECT 1 FROM tickets WHERE id IN ($1, $2) ORDER BY id FOR UPDATE").bind(id).bind(other).execute(&mut *tx).await?;
+    sqlx::query("DELETE FROM ticket_links WHERE (ticket_id = $1 AND other_id = $2) OR (ticket_id = $2 AND other_id = $1)")
+        .bind(id)
+        .bind(other)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("INSERT INTO ticket_links (ticket_id, other_id, kind, created_by) VALUES ($1, $2, $3, $4)")
+        .bind(id)
+        .bind(other)
+        .bind(&b.kind)
+        .bind(u.id)
+        .execute(&mut *tx)
+        .await?;
+    for (t, o, out) in [(&this, &that, true), (&that, &this, false)] {
+        let label = link_label(&b.kind, out);
+        tickets::add_event(
+            &mut tx,
+            t.id,
+            "link",
+            false,
+            &author,
+            &format!("{label} T-{}.", o.number),
+            json!({ "other_id": o.id, "other_number": o.number, "kind": b.kind, "outgoing": out, "label": label, "linked": true }),
+        )
+        .await?;
+    }
+    tx.commit().await?;
+    tickets::announce(&st, id).await;
+    tickets::announce(&st, other).await;
+    Ok(Json(json!({ "ok": true, "other_id": other, "kind": b.kind })))
+}
+
+/// `DELETE /tickets/{id}/links/{other_id}`: removes the link, whichever side made it.
+pub async fn unlink_ticket(State(st): State<Arc<AppState>>, u: User, Path((id, other)): Path<(Uuid, Uuid)>) -> ApiResult<Json<Value>> {
+    u.require(Role::Technician)?;
+    let this = fetch(&st, &u, id).await?;
+    visible(&st, &u, other).await?;
+    let mut tx = st.db.begin().await?;
+    let gone: Option<(Uuid, String)> = sqlx::query_as(
+        "DELETE FROM ticket_links WHERE (ticket_id = $1 AND other_id = $2) OR (ticket_id = $2 AND other_id = $1) RETURNING ticket_id, kind",
+    )
+    .bind(id)
+    .bind(other)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some((maker, kind)) = gone else { return Err(ApiError::NotFound("ticket link")) };
+    let other_number: i64 = sqlx::query_scalar("SELECT number FROM tickets WHERE id = $1").bind(other).fetch_one(&mut *tx).await?;
+    let author = Author::user(u.id);
+    for (t, o, n) in [(id, other, other_number), (other, id, this.number)] {
+        tickets::add_event(
+            &mut tx,
+            t,
+            "link",
+            false,
+            &author,
+            &format!("Unlinked T-{n}."),
+            json!({ "other_id": o, "other_number": n, "kind": kind, "outgoing": t == maker, "linked": false }),
+        )
+        .await?;
+    }
+    tx.commit().await?;
+    tickets::announce(&st, id).await;
+    tickets::announce(&st, other).await;
+    Ok(Json(json!({ "ok": true })))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn links_read_from_both_sides() {
+        assert_eq!(link_label("blocks", true), "Blocks");
+        assert_eq!(link_label("blocks", false), "Blocked by");
+        assert_eq!(link_label("duplicate", false), "Duplicated by");
+        assert_eq!((link_label("related", true), link_label("related", false)), ("Related to", "Related to"));
+        assert!(LINK_KINDS.iter().all(|k| !link_label(k, true).is_empty()));
+    }
+}

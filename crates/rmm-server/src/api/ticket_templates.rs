@@ -316,12 +316,17 @@ pub struct ItemRow {
     done_by: Option<Uuid>,
     done_by_name: Option<String>,
     done_at: Option<DateTime<Utc>>,
+    assignee_id: Option<Uuid>,
+    assignee_name: Option<String>,
+    due_at: Option<DateTime<Utc>>,
 }
 
 async fn items(st: &AppState, ticket: Uuid) -> ApiResult<Vec<ItemRow>> {
     Ok(sqlx::query_as(
-        "SELECT i.id, i.position, i.text, i.action, i.action_state, i.done_by, u.name AS done_by_name, i.done_at
-           FROM ticket_checklist_items i LEFT JOIN users u ON u.id = i.done_by WHERE i.ticket_id = $1 ORDER BY i.position, i.id",
+        "SELECT i.id, i.position, i.text, i.action, i.action_state, i.done_by, u.name AS done_by_name, i.done_at,
+                i.assignee_id, a.name AS assignee_name, i.due_at
+           FROM ticket_checklist_items i LEFT JOIN users u ON u.id = i.done_by LEFT JOIN users a ON a.id = i.assignee_id
+          WHERE i.ticket_id = $1 ORDER BY i.position, i.id",
     )
     .bind(ticket)
     .fetch_all(&st.db)
@@ -356,6 +361,15 @@ pub struct ChecklistItemIn {
     text: String,
     #[serde(default)]
     action: Option<String>,
+    /// Who does it and by when (the ticket's Tasks tab). Absent keeps them; `null` clears.
+    #[serde(default, deserialize_with = "given")]
+    assignee_id: Option<Option<Uuid>>,
+    #[serde(default, deserialize_with = "given")]
+    due_at: Option<Option<DateTime<Utc>>>,
+}
+
+fn given<'de, T: Deserialize<'de>, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Option<T>>, D::Error> {
+    Ok(Some(Option::deserialize(d)?))
 }
 
 #[derive(Deserialize)]
@@ -381,18 +395,36 @@ pub async fn put_checklist(State(st): State<Arc<AppState>>, u: User, Path(id): P
         let client = client.ok_or_else(|| ApiError::BadRequest("give the ticket a client first".into()))?;
         identity_user_of(&st, client, iu).await?;
     }
+    let mut owners: Vec<Uuid> = b.items.iter().filter_map(|i| i.assignee_id.flatten()).collect();
+    owners.sort();
+    owners.dedup();
+    let staff: i64 = sqlx::query_scalar("SELECT count(*) FROM users WHERE id = ANY($1) AND NOT disabled AND role IN ('technician', 'admin')")
+        .bind(&owners)
+        .fetch_one(&st.db)
+        .await?;
+    if staff as usize != owners.len() {
+        return Err(ApiError::BadRequest("a checklist item's owner must be an active technician".into()));
+    }
     let mut tx = st.db.begin().await?;
     let keep: Vec<Uuid> = b.items.iter().filter_map(|i| i.id).collect();
     sqlx::query("DELETE FROM ticket_checklist_items WHERE ticket_id = $1 AND NOT (id = ANY($2))").bind(id).bind(&keep).execute(&mut *tx).await?;
     for (pos, (item, spec)) in b.items.iter().zip(&specs).enumerate() {
         match item.id {
             Some(iid) => {
-                let n = sqlx::query("UPDATE ticket_checklist_items SET position = $3, text = $4, action = $5 WHERE id = $1 AND ticket_id = $2")
+                let n = sqlx::query(
+                    "UPDATE ticket_checklist_items SET position = $3, text = $4, action = $5,
+                            assignee_id = CASE WHEN $6 THEN $7 ELSE assignee_id END, due_at = CASE WHEN $8 THEN $9 ELSE due_at END
+                      WHERE id = $1 AND ticket_id = $2",
+                )
                     .bind(iid)
                     .bind(id)
                     .bind(pos as i32)
                     .bind(&spec.text)
                     .bind(&spec.action)
+                    .bind(item.assignee_id.is_some())
+                    .bind(item.assignee_id.flatten())
+                    .bind(item.due_at.is_some())
+                    .bind(item.due_at.flatten())
                     .execute(&mut *tx)
                     .await?
                     .rows_affected();
@@ -401,12 +433,14 @@ pub async fn put_checklist(State(st): State<Arc<AppState>>, u: User, Path(id): P
                 }
             }
             None => {
-                sqlx::query("INSERT INTO ticket_checklist_items (id, ticket_id, position, text, action) VALUES ($1, $2, $3, $4, $5)")
+                sqlx::query("INSERT INTO ticket_checklist_items (id, ticket_id, position, text, action, assignee_id, due_at) VALUES ($1, $2, $3, $4, $5, $6, $7)")
                     .bind(Uuid::new_v4())
                     .bind(id)
                     .bind(pos as i32)
                     .bind(&spec.text)
                     .bind(&spec.action)
+                    .bind(item.assignee_id.flatten())
+                    .bind(item.due_at.flatten())
                     .execute(&mut *tx)
                     .await?;
             }
