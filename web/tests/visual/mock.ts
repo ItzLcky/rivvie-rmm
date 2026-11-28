@@ -9,6 +9,7 @@ import { rulesMeta, rulesRoute } from './mocks/rules.js';
 import { viewsRoute, viewsTicket } from './mocks/views.js';
 import { commsRoute } from './mocks/comms.js';
 import { ticketFieldDefs, workspaceDetail, workspaceMeta, workspacePost, workspaceRoute } from './mocks/workspace.js';
+import { portalRoute } from './mocks/portal.js';
 
 export const NOW = new Date('2026-06-15T14:30:00Z');
 const ago = (mins: number) => new Date(NOW.getTime() - mins * 60_000).toISOString();
@@ -1743,6 +1744,7 @@ export async function mockApi(p: Page, opts: { signedIn?: boolean; ssoRequired?:
 		let m: RegExpMatchArray | null;
 		if (coreRoute(path) !== undefined) return json(coreRoute(path));
 		if (workspaceRoute(path) !== undefined) return json(workspaceRoute(path));
+		if (portalRoute(path) !== undefined) return json(portalRoute(path));
 		if (rulesRoute(path, q) !== undefined) return json(rulesRoute(path, q));
 		if (viewsRoute(path, q, { list: ticketList, boards }) !== undefined) return json(viewsRoute(path, q, { list: ticketList, boards }));
 		if (path === '/settings/public') return json({ company_name: 'Northwind IT', ...(opts.branded ? { branding } : {}) });
@@ -1752,7 +1754,7 @@ export async function mockApi(p: Page, opts: { signedIn?: boolean; ssoRequired?:
 		if (path === '/settings/branding') return json(brandingView);
 		if (path === '/clients/c-acme/branding') return json(acmeBrandingView);
 		if (path === '/portal/info') return json({ company_name: 'Northwind IT', welcome: portalMe.welcome, ...(opts.branded ? { branding } : {}) });
-		if (path === '/portal/me') return json({ ...portalMe, ...(opts.branded ? { branding: acmeBranding } : {}) });
+		if (path === '/portal/me') return json({ ...portalMe, approvals_pending: 0, catalog: true, ...(opts.branded ? { branding: acmeBranding } : {}) });
 		if (path === '/portal/tickets') return json(portalTickets);
 		if (path === '/auth/me') return signedIn ? json(admin) : json({ error: 'not authenticated' }, 401);
 		if (path === '/dashboard') return json(dashboard(q.get('client_id')));

@@ -163,7 +163,17 @@ const pages: [string, string][] = [
 	['agent-vulnerabilities', '/agents/a-3?tab=vulnerabilities'],
 	['agent-vulnerabilities-windows', '/agents/a-1?tab=vulnerabilities'],
 	['agent-vulnerabilities-unassessed', '/agents/a-7?tab=vulnerabilities'],
-	['policy-new-vulnerability', '/policies/sets/00000000-0000-4000-8001-000000000000?section=alerts&item=new&kind=vulnerability']
+	['policy-new-vulnerability', '/policies/sets/00000000-0000-4000-8001-000000000000?section=alerts&item=new&kind=vulnerability'],
+	// Portal, knowledge and reporting (T5).
+	['tickets-dashboard', '/tickets/dashboard'],
+	['tickets-wallboard', '/tickets/dashboard?wall=1'],
+	['reports-tickets', '/reports?tab=tickets'],
+	['service-desk-catalog', '/settings/service-desk/catalog'],
+	['portal-ticket', '/portal/tickets/pt-1'],
+	['portal-ticket-resolved', '/portal/tickets/pt-2'],
+	['portal-new', '/portal/tickets/new'],
+	['portal-new-form', '/portal/tickets/new?form=rf-laptop'],
+	['portal-approvals', '/portal/approvals']
 ];
 const phone: [string, string][] = [
 	['dashboard', '/'],
@@ -187,6 +197,9 @@ const phone: [string, string][] = [
 	['agent-security-realtime', '/agents/a-6?tab=security'],
 	['tickets', '/tickets'],
 	['tickets-kanban', '/tickets?board=b-desk&layout=board'],
+	['tickets-dashboard', '/tickets/dashboard'],
+	['portal-ticket', '/portal/tickets/pt-1'],
+	['portal-new-form', '/portal/tickets/new?form=rf-laptop'],
 	['ticket', '/tickets/t-1'],
 	['ticket-conversation', '/tickets/t-comms'],
 	['settings-email', '/settings/email'],
