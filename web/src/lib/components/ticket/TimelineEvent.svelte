@@ -1,6 +1,7 @@
 <script lang="ts">
-	import { ArrowRightLeft, BellRing, Clock, FileText, Frown, GitMerge, Link2, Mail, MonitorUp, Paperclip, Play, Scissors, Smile, SquareTerminal, StickyNote, Timer } from '@lucide/svelte';
+	import { AlarmClock, ArrowRightLeft, BellRing, CircleCheck, Clock, FileText, Frown, GitMerge, Link2, Mail, MonitorUp, Paperclip, Play, Scissors, Smile, SquareTerminal, StickyNote, Timer } from '@lucide/svelte';
 	import { ago, bytes, cx, datetime } from '#lib/format.js';
+	import { hm } from '#lib/servicedesk/core.svelte.js';
 	import { attachmentHref as href, isImage, priorityOf, sourceLabels, ticketNumber } from '#lib/servicedesk/tickets.svelte.js';
 	import type { TicketDetail, TicketEvent } from '#lib/types.js';
 	import Badge from '#lib/ui/Badge.svelte';
@@ -12,15 +13,27 @@
 
 	const fieldLabels: Record<string, string> = {
 		status: 'status', subject: 'subject', priority: 'priority', assignee: 'assignee', client: 'client', site: 'site',
-		contact: 'contact', board: 'board', type: 'type', team: 'team'
+		contact: 'contact', board: 'board', type: 'type', team: 'team', category: 'category', parent: 'parent ticket', due: 'due date',
+		follow_up: 'follow-up', estimate: 'estimate', contract: 'contract', billing: 'billing', cc: 'CC', resources: 'resources'
 	};
+	const billingLabels: Record<string, string> = { default: 'as the work type says', billable: 'billable', no_charge: 'no charge' };
 	function changeText(e: TicketEvent): string {
 		const d = e.data as { field: string; from: unknown; to: unknown };
-		const show = (v: unknown) => (v === null || v === undefined || v === '' ? 'none' : d.field === 'priority' ? priorityOf(v as 1).short : String(v));
+		const show = (v: unknown): string => {
+			if (v === null || v === undefined || v === '' || (Array.isArray(v) && !v.length)) return 'none';
+			if (Array.isArray(v)) return v.join(', ');
+			if (d.field === 'priority') return priorityOf(v as 1).short;
+			if (d.field === 'due' || d.field === 'follow_up') return datetime(String(v));
+			if (d.field === 'estimate') return hm(Number(v));
+			if (d.field === 'billing') return billingLabels[String(v)] ?? String(v);
+			if (d.field === 'parent') return ticketNumber(Number(v));
+			return String(v);
+		};
 		if (d.field === 'assignee') return d.to ? `assigned it to ${d.to}` : `unassigned ${d.from ?? ''}`.trim();
+		if (d.field === 'follow_up') return d.to ? `snoozed it until ${show(d.to)}` : 'cleared the snooze';
 		return `changed the ${fieldLabels[d.field] ?? d.field} from ${show(d.from)} to ${show(d.to)}`;
 	}
-	const conversational = (k: string) => k === 'created' || k === 'reply' || k === 'message' || k === 'note';
+	const conversational = (k: string) => k === 'created' || k === 'reply' || k === 'message' || k === 'note' || k === 'resolution';
 	const files = $derived(t.attachments.filter((a) => a.event_id === e.id));
 </script>
 
@@ -29,16 +42,18 @@
 		class={cx(
 			'card overflow-hidden',
 			e.kind === 'note' && 'border-warning/40 bg-warning-soft/40',
-			e.kind === 'reply' && 'border-accent/30'
+			e.kind === 'reply' && 'border-accent/30',
+			e.kind === 'resolution' && 'border-success/40'
 		)}
-		aria-label="{e.kind === 'note' ? 'Internal note' : e.kind === 'reply' ? 'Reply' : 'Message'} from {e.author_name}"
+		aria-label="{e.kind === 'note' ? 'Internal note' : e.kind === 'reply' ? 'Reply' : e.kind === 'resolution' ? 'Resolution' : 'Message'} from {e.author_name}"
 	>
 		<header class="flex flex-wrap items-center gap-x-2 gap-y-1 px-4 pt-3 text-sm">
 			<span class="font-medium">{e.author_name}</span>
 			<span class="text-muted text-xs">
-				{#if e.kind === 'created'}opened the ticket{t.source !== 'dashboard' ? ` via ${sourceLabels[t.source]?.toLowerCase()}` : ''}{:else if e.kind === 'message'}wrote{#if e.data.from}{' by email'}{/if}{:else if e.kind === 'reply'}replied{:else}added an internal note{/if}
+				{#if e.kind === 'created'}opened the ticket{t.source !== 'dashboard' ? ` via ${sourceLabels[t.source]?.toLowerCase()}` : ''}{:else if e.kind === 'message'}wrote{#if e.data.from}{' by email'}{/if}{:else if e.kind === 'reply'}replied{#if e.data.from_parent}{` on ${ticketNumber(e.data.parent_number as number)}`}{/if}{:else if e.kind === 'resolution'}wrote the resolution{:else}added an internal note{/if}
 			</span>
 			{#if e.kind === 'note'}<Badge tone="warning" icon={StickyNote}>Internal</Badge>{/if}
+			{#if e.kind === 'resolution'}<Badge tone="success" icon={CircleCheck}>Resolution</Badge>{#if !e.public}<Badge tone="warning">Internal</Badge>{/if}{/if}
 			<time class="text-muted ml-auto text-xs" datetime={e.created_at} title={datetime(e.created_at)}>{ago(e.created_at)}</time>
 			{#if tech && !t.merged_into && e.kind !== 'created'}
 				<IconButton size="sm" icon={Scissors} label="Split into a new ticket" onclick={() => onsplit(e)} class="-my-1 -mr-2" />
@@ -127,6 +142,9 @@
 		{:else if e.kind === 'time'}
 			<Clock class="size-3.5 shrink-0" aria-hidden="true" />
 			<span><span class="text-fg">{e.author_name}</span> logged {Math.floor(Number(e.data.minutes) / 60) ? `${Math.floor(Number(e.data.minutes) / 60)} h ` : ''}{Number(e.data.minutes) % 60 ? `${Number(e.data.minutes) % 60} min` : ''} of {e.data.work_type}{e.data.billable ? '' : ' (not billable)'}{#if e.body}: <span class="break-words whitespace-pre-wrap">{e.body}</span>{/if}</span>
+		{:else if e.kind === 'reminder'}
+			<AlarmClock class="size-3.5 shrink-0" aria-hidden="true" />
+			<span>{e.body || 'Reminder.'}</span>
 		{:else if e.kind === 'csat'}
 			{#if e.data.rating === 'good'}<Smile class="text-success size-3.5 shrink-0" aria-hidden="true" />{:else}<Frown class="text-danger size-3.5 shrink-0" aria-hidden="true" />{/if}
 			<span><span class="text-fg">{e.author_name}</span> rated the service <strong>{e.data.rating === 'good' ? 'good' : 'bad'}</strong>{#if e.body.includes('\n\n')}: “{e.body.split('\n\n').slice(1).join('\n\n')}”{/if}</span>

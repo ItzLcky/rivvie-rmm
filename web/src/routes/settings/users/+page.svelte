@@ -115,10 +115,11 @@
 		{ value: 'vault.manage', label: 'Manage passwords', hint: 'Add, change and delete vault credentials. Needs two-factor authentication.' },
 		{ value: 'audit.read', label: 'Audit log', hint: 'Read and export the audit log, in the dashboard and through API keys' },
 		{ value: 'identity.read', label: 'See directory users', hint: 'A client’s Active Directory and Entra ID users and groups, and its Intune devices' },
-		{ value: 'identity.manage', label: 'Manage directory users', hint: 'Unlock, reset passwords, disable, remove from groups, revoke sessions. Needs two-factor authentication; privileged accounts need an admin.' }
+		{ value: 'identity.manage', label: 'Manage directory users', hint: 'Unlock, reset passwords, disable, remove from groups, revoke sessions. Needs two-factor authentication; privileged accounts need an admin.' },
+		{ value: 'desk.manage', label: 'Configure the service desk', hint: 'Boards and statuses, types, categories, teams, templates, shared responses, SLAs and mailboxes' }
 	];
 	const roleDefaults: Record<string, string[]> = {
-		admin: ['security.read', 'security.respond', 'security.manage', 'billing.read', 'billing.manage', 'time.approve', 'vault.read', 'vault.manage', 'audit.read', 'identity.read', 'identity.manage'],
+		admin: ['security.read', 'security.respond', 'security.manage', 'billing.read', 'billing.manage', 'time.approve', 'vault.read', 'vault.manage', 'audit.read', 'identity.read', 'identity.manage', 'desk.manage'],
 		technician: ['security.read', 'security.respond', 'vault.read', 'vault.manage', 'identity.read', 'identity.manage'],
 		readonly: ['security.read']
 	};

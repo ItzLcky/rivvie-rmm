@@ -6,16 +6,20 @@
 	import { loadClients } from '#lib/scope.svelte.js';
 	import { ticketMeta, ticketNumber } from '#lib/servicedesk/tickets.svelte.js';
 	import { can } from '#lib/session.svelte.js';
+	import { askCascade } from '#lib/servicedesk/core.svelte.js';
+	import { DONE } from '#lib/servicedesk/tickets.svelte.js';
 	import { attempt } from '#lib/toast.svelte.js';
 	import type { AgentSummary, Contact, Page, TicketDetail, TicketMeta } from '#lib/types.js';
 	import type { DocRow } from '#lib/docs/types.js';
 	import TicketTime from '#lib/components/work/TicketTime.svelte';
 	import AgentsPanel from '#lib/components/ticket/AgentsPanel.svelte';
 	import AttachmentsPanel from '#lib/components/ticket/AttachmentsPanel.svelte';
+	import CascadePrompt from '#lib/components/ticket/CascadePrompt.svelte';
 	import Composer from '#lib/components/ticket/Composer.svelte';
 	import DocsPanel from '#lib/components/ticket/DocsPanel.svelte';
 	import MergeModal from '#lib/components/ticket/MergeModal.svelte';
 	import PropertiesPanel from '#lib/components/ticket/PropertiesPanel.svelte';
+	import RelatedPanel from '#lib/components/ticket/RelatedPanel.svelte';
 	import SlaPanel from '#lib/components/ticket/SlaPanel.svelte';
 	import TicketChecklist from '#lib/components/ticket/TicketChecklist.svelte';
 	import TicketHeader from '#lib/components/ticket/TicketHeader.svelte';
@@ -57,6 +61,20 @@
 		if (await attempt(() => api.patch(`/tickets/${id}`, body), done)) await res.reload();
 	}
 
+	/** A status change; resolving or closing a parent asks whether its open children follow. */
+	async function setStatus(statusId: string) {
+		const t = res.data!;
+		const st = t.statuses.find((s) => s.id === statusId);
+		let cascade = false;
+		if (st && DONE.includes(st.category) && t.open_children) {
+			const c = await askCascade(t.open_children, st.name);
+			if (c === null) return res.reload();
+			cascade = c;
+		}
+		if (!(await attempt(() => api.patch(`/tickets/${id}`, { status_id: statusId, ...(cascade ? { cascade: true } : {}) })))) return res.reload();
+		await res.reload();
+	}
+
 	let merging = $state(false);
 </script>
 
@@ -68,7 +86,7 @@
 		<div class="grid gap-4 lg:grid-cols-[1fr_20rem]"><div class="card space-y-3 p-4"><Skeleton lines={8} /></div><div class="card p-4"><Skeleton lines={10} /></div></div>
 	{/snippet}
 	{#snippet children(t)}
-		<TicketHeader {t} {tech} onpatch={patch} onmerge={() => (merging = true)} />
+		<TicketHeader {t} {tech} onpatch={patch} onstatus={setStatus} onmerge={() => (merging = true)} />
 
 		<div class="grid gap-4 lg:grid-cols-[minmax(0,1fr)_21rem]">
 			<!-- Timeline and composer -->
@@ -81,7 +99,8 @@
 
 			<!-- Sidebar -->
 			<aside class="space-y-4" aria-label="Ticket details">
-				<PropertiesPanel {t} {meta} {tech} {contacts} onpatch={patch} />
+				<PropertiesPanel {t} {meta} {tech} {contacts} onpatch={patch} onchange={() => res.reload()} />
+				<RelatedPanel {t} {tech} onpatch={patch} />
 
 				{#if tech && t.client_id}
 					<TicketChecklist ticketId={t.id} clientId={t.client_id} contactId={t.contact_id} locked={!!t.merged_into || t.status_category === 'closed'} />
@@ -99,5 +118,6 @@
 		</div>
 
 		{#if merging}<MergeModal {t} onclose={() => (merging = false)} />{/if}
+		<CascadePrompt />
 	{/snippet}
 </Async>

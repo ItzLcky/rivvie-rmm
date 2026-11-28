@@ -9,11 +9,21 @@
 	let { children }: LayoutProps = $props();
 
 	// Admins see every section; others only the sections they have a part in: Billing with
-	// billing permissions, On-call for technicians (to put themselves on call).
+	// billing permissions, On-call for technicians (to put themselves on call), Service desk and
+	// SLAs with desk.manage.
 	const limited = $derived(
 		can('admin')
 			? null
-			: [...(can('technician') ? [{ value: '/settings/oncall', label: 'On-call' }] : []), ...(allowed('billing.read') ? [{ value: '/settings/billing', label: 'Billing' }] : [])]
+			: [
+					...(can('technician') ? [{ value: '/settings/oncall', label: 'On-call' }] : []),
+					...(can('technician') && allowed('desk.manage')
+						? [
+								{ value: '/settings/service-desk', label: 'Service desk' },
+								{ value: '/settings/sla', label: 'SLAs' }
+							]
+						: []),
+					...(allowed('billing.read') ? [{ value: '/settings/billing', label: 'Billing' }] : [])
+				]
 	);
 	const ok = $derived(!limited || limited.some((t) => t.value === page.url.pathname));
 	$effect(() => {

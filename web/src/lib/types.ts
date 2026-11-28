@@ -1,3 +1,7 @@
+// Service desk types added by the ticketing revamp live in servicedesk/types.ts.
+import type { BoardOptions, StatusOptions, TicketBilling, TicketCategory, TicketChild, TicketPerson, TicketTag, TypeOptions } from './servicedesk/types.js';
+export type * from './servicedesk/types.js';
+
 export type Role = 'admin' | 'technician' | 'readonly';
 export interface User {
 	id: string; email: string; name: string; role: Role; totp_enabled: boolean; mfa_setup_required: boolean;
@@ -287,16 +291,21 @@ export interface Compliance {
 
 export type Priority = 1 | 2 | 3 | 4;
 export type StatusCategory = 'new' | 'open' | 'waiting_client' | 'waiting_vendor' | 'resolved' | 'closed';
-export type TicketSource = 'dashboard' | 'email' | 'alert' | 'portal' | 'api' | 'agent';
-export interface BoardStatus { id: string; name: string; category: StatusCategory; position: number }
-export interface Board {
+export type TicketSource = 'dashboard' | 'email' | 'alert' | 'portal' | 'api' | 'agent' | 'phone' | 'recurring' | 'rule';
+export interface BoardStatus extends Partial<StatusOptions> { id: string; name: string; category: StatusCategory; position: number }
+export interface Board extends Partial<BoardOptions> {
 	id: string; name: string; description: string; position: number; statuses: BoardStatus[]; open_tickets: number;
 	default_team_id: string | null; notify_channel_ids: string[];
 }
 export interface Team { id: string; name: string; member_ids: string[]; open_tickets: number }
-export interface TicketType { id: string; name: string; position: number }
+export interface TicketType extends Partial<TypeOptions> { id: string; name: string; position: number }
 export interface Technician { id: string; name: string; email: string; client_ids: string[] | null }
-export interface TicketMeta { boards: Board[]; types: TicketType[]; technicians: Technician[]; teams: Team[] }
+export interface TicketMeta {
+	boards: Board[]; types: TicketType[]; technicians: Technician[]; teams: Team[];
+	/** Flat, parents before children. Older servers: absent. */
+	categories?: TicketCategory[];
+	tags?: TicketTag[];
+}
 
 export interface Ticket {
 	id: string; number: number; subject: string; client_id: string | null; client_name: string | null; site_id: string | null; site_name: string | null;
@@ -313,9 +322,32 @@ export interface Ticket {
 	/** The next deadline still running. */
 	sla_due: string | null;
 	csat_rating: 'good' | 'bad' | null;
+	category_id: string | null;
+	/** "Hardware › Printer": the category with its parents. */
+	category_name: string | null;
+	parent_id: string | null; parent_number: number | null; parent_subject: string | null;
+	child_count: number;
+	open_children: number;
+	due_at: string | null;
+	/** Snoozed until then. */
+	follow_up_at: string | null;
+	snoozed: boolean;
+	estimated_minutes: number | null;
+	minutes_logged: number;
+	contract_id: string | null; contract_name: string | null;
+	billing: TicketBilling;
+	resolution: string;
+	cc: string[];
+	reopens: number;
+	board_rank: number | null;
+	contact_vip: boolean;
+	/** Technicians working it besides the assignee. */
+	resources: TicketPerson[];
 }
 export type SlaTarget = 'respond' | 'update' | 'resolve';
-export type TicketEventKind = 'created' | 'reply' | 'message' | 'note' | 'change' | 'alert' | 'job' | 'session' | 'merge' | 'agent' | 'sla' | 'split' | 'csat' | 'time' | 'doc';
+export type TicketEventKind =
+	| 'created' | 'reply' | 'message' | 'note' | 'change' | 'alert' | 'job' | 'session' | 'merge' | 'agent' | 'sla' | 'split' | 'csat' | 'time' | 'doc'
+	| 'resolution' | 'rule' | 'link' | 'approval' | 'forward' | 'call' | 'reminder';
 export interface TicketEvent {
 	id: number; kind: TicketEventKind; public: boolean; author_id: string | null; author_contact_id: string | null;
 	author_kind: 'user' | 'contact' | 'system'; author_name: string; body: string; data: Record<string, unknown>; created_at: string;
@@ -335,8 +367,16 @@ export interface TicketDetail extends Ticket {
 	/** Where a public reply is emailed, if anywhere. */
 	reply_to: string | null;
 	csat: { email: string; sent_at: string; rating: 'good' | 'bad' | null; comment: string; answered_at: string | null } | null;
+	followers: TicketPerson[];
+	following: boolean;
+	children: TicketChild[];
+	/** The client's contracts, for the billing picker. */
+	contracts: { id: string; name: string }[];
 }
-export interface TicketSummary { open: number; mine: number; unassigned: number; triage: number; waiting: number; team: number; breached: number }
+export interface TicketSummary {
+	open: number; mine: number; unassigned: number; triage: number; waiting: number; team: number; breached: number;
+	snoozed?: number; following?: number;
+}
 
 export interface CannedResponse {
 	id: string; name: string; body: string; kind: 'reply' | 'note'; status_category: StatusCategory | null; priority: Priority | null;

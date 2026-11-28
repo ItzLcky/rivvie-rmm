@@ -1,12 +1,12 @@
 <script lang="ts">
-	import { ArrowDown, ArrowUp, Inbox, KeyRound, Mail, Pencil, Plus, RefreshCw, Trash2, Webhook, X } from '@lucide/svelte';
+	import { ArrowDown, ArrowUp, ChevronDown, ChevronRight, Inbox, KeyRound, Mail, Pencil, Plus, RefreshCw, Trash2, Webhook, X } from '@lucide/svelte';
 	import { api } from '#lib/api.js';
 	import { confirmAction } from '#lib/confirm.svelte.js';
 	import { ago, datetime, plural } from '#lib/format.js';
 	import { resource } from '#lib/resource.svelte.js';
-	import { categories, categoryOf, ticketMeta, ticketNumber } from '#lib/servicedesk/tickets.svelte.js';
+	import { categories, categoryOf, priorities, ticketMeta, ticketNumber } from '#lib/servicedesk/tickets.svelte.js';
 	import { attempt, toast } from '#lib/toast.svelte.js';
-	import type { Board, InboundMail, Mailbox, StatusCategory, TicketType } from '#lib/types.js';
+	import type { Board, InboundMail, Mailbox, Priority, StatusCategory, TicketType } from '#lib/types.js';
 	import Async from '#lib/ui/Async.svelte';
 	import Badge from '#lib/ui/Badge.svelte';
 	import Button from '#lib/ui/Button.svelte';
@@ -23,12 +23,15 @@
 	import Canned from './Canned.svelte';
 	import Templates from './Templates.svelte';
 	import PortalSettings from './PortalSettings.svelte';
+	import Categories from './Categories.svelte';
 
 	const channels = resource(() => api.get<{ id: string; name: string; kind: string }[]>('/notification-channels'));
 	const boards = resource(() => api.get<Board[]>('/boards'));
 	const meta = resource(() => ticketMeta(true));
 	const mailboxes = resource(() => api.get<Mailbox[]>('/mailboxes'));
 	const inbound = resource(() => api.get<InboundMail[]>('/mailboxes/inbound'));
+	const templates = resource(() => api.get<{ id: string; name: string }[]>('/ticket-templates'));
+	const colors = ['slate', 'red', 'orange', 'amber', 'green', 'teal', 'blue', 'violet', 'pink'];
 	const refreshMeta = () => {
 		ticketMeta(true);
 		boards.reload();
@@ -36,16 +39,33 @@
 	};
 
 	// --- boards -------------------------------------------------------------------------------
-	type StatusDraft = { id?: string; name: string; category: StatusCategory };
+	type StatusDraft = {
+		id?: string; name: string; category: StatusCategory; portal_label: string; color: string; sla_pause: boolean; is_default: boolean;
+		require_resolution: boolean; require_time: boolean; open?: boolean;
+	};
 	let board = $state<{
 		id: string | null; name: string; description: string; statuses: StatusDraft[]; default_team_id: string; notify_channel_ids: string[];
+		auto_close_days: string; waiting_remind_days: string; waiting_reminders: number; waiting_close: boolean; mailbox_id: string; archived: boolean;
 	} | null>(null);
+	const pauses = (c: StatusCategory) => c === 'waiting_client' || c === 'resolved' || c === 'closed';
+	const statusDraft = (name: string, category: StatusCategory, is_default = false): StatusDraft => ({
+		name, category, portal_label: '', color: '', sla_pause: pauses(category), is_default, require_resolution: false, require_time: false
+	});
+	function setDefault(i: number) {
+		board!.statuses.forEach((s, j) => (s.is_default = i === j));
+	}
 	let saving = $state(false);
 	function editBoard(b?: Board) {
 		board = b
 			? {
-					id: b.id, name: b.name, description: b.description, statuses: b.statuses.map((s) => ({ id: s.id, name: s.name, category: s.category })),
-					default_team_id: b.default_team_id ?? '', notify_channel_ids: [...b.notify_channel_ids]
+					id: b.id, name: b.name, description: b.description,
+					statuses: b.statuses.map((s) => ({
+						id: s.id, name: s.name, category: s.category, portal_label: s.portal_label ?? '', color: s.color ?? '', sla_pause: s.sla_pause ?? pauses(s.category),
+						is_default: s.is_default ?? false, require_resolution: s.require_resolution ?? false, require_time: s.require_time ?? false
+					})),
+					default_team_id: b.default_team_id ?? '', notify_channel_ids: [...b.notify_channel_ids],
+					auto_close_days: b.auto_close_days ? String(b.auto_close_days) : '', waiting_remind_days: b.waiting_remind_days ? String(b.waiting_remind_days) : '',
+					waiting_reminders: b.waiting_reminders ?? 2, waiting_close: b.waiting_close ?? false, mailbox_id: b.mailbox_id ?? '', archived: b.archived ?? false
 				}
 			: {
 					id: null,
@@ -53,12 +73,18 @@
 					description: '',
 					default_team_id: '',
 					notify_channel_ids: [],
+					auto_close_days: '',
+					waiting_remind_days: '',
+					waiting_reminders: 2,
+					waiting_close: false,
+					mailbox_id: '',
+					archived: false,
 					statuses: [
-						{ name: 'New', category: 'new' },
-						{ name: 'In progress', category: 'open' },
-						{ name: 'Waiting on client', category: 'waiting_client' },
-						{ name: 'Resolved', category: 'resolved' },
-						{ name: 'Closed', category: 'closed' }
+						statusDraft('New', 'new', true),
+						statusDraft('In progress', 'open'),
+						statusDraft('Waiting on client', 'waiting_client'),
+						statusDraft('Resolved', 'resolved'),
+						statusDraft('Closed', 'closed')
 					]
 				};
 	}
@@ -72,7 +98,12 @@
 		const b = board!;
 		saving = true;
 		try {
-			const body = { name: b.name, description: b.description, statuses: b.statuses, default_team_id: b.default_team_id || null, notify_channel_ids: b.notify_channel_ids };
+			const body = {
+				name: b.name, description: b.description, statuses: b.statuses.map(({ open: _o, ...s }) => s), default_team_id: b.default_team_id || null,
+				notify_channel_ids: b.notify_channel_ids, auto_close_days: b.auto_close_days ? Number(b.auto_close_days) : null,
+				waiting_remind_days: b.waiting_remind_days ? Number(b.waiting_remind_days) : null, waiting_reminders: Number(b.waiting_reminders),
+				waiting_close: b.waiting_close, mailbox_id: b.mailbox_id || null, archived: b.archived
+			};
 			if (b.id) await api.put(`/boards/${b.id}`, body);
 			else await api.post('/boards', body);
 			toast.success(`${b.name} saved.`);
@@ -90,14 +121,26 @@
 	}
 
 	// --- ticket types -------------------------------------------------------------------------
-	let types = $state<{ id?: string; name: string }[] | null>(null);
+	type TypeDraft = {
+		id?: string; name: string; description: string; default_board_id: string; default_priority: string; template_id: string; portal_visible: boolean;
+		requires_approval: boolean; archived: boolean; open?: boolean;
+	};
+	let types = $state<TypeDraft[] | null>(null);
+	const typeDraft = (t?: TicketType): TypeDraft => ({
+		id: t?.id, name: t?.name ?? '', description: t?.description ?? '', default_board_id: t?.default_board_id ?? '', default_priority: t?.default_priority ? String(t.default_priority) : '',
+		template_id: t?.template_id ?? '', portal_visible: t?.portal_visible ?? true, requires_approval: t?.requires_approval ?? false, archived: t?.archived ?? false, open: !t
+	});
 	function editTypes(list: TicketType[]) {
-		types = list.map((t) => ({ id: t.id, name: t.name }));
+		types = list.map((t) => typeDraft(t));
 	}
 	async function saveTypes(e: SubmitEvent) {
 		e.preventDefault();
 		saving = true;
-		const list = types!.filter((t) => t.name.trim());
+		const list = types!
+			.filter((t) => t.name.trim())
+			.map(({ open: _o, ...t }) => ({
+				...t, default_board_id: t.default_board_id || null, default_priority: t.default_priority ? (Number(t.default_priority) as Priority) : null, template_id: t.template_id || null
+			}));
 		if (await attempt(() => api.put('/ticket-types', { types: list }), 'Ticket types saved.')) {
 			types = null;
 			refreshMeta();
@@ -211,20 +254,21 @@
 	<Teams onchange={refreshMeta} />
 	<Canned />
 	<Templates meta={meta.data ?? null} />
+	<Categories boards={boards.data ?? []} teams={meta.data?.teams ?? []} onchange={refreshMeta} />
 	<PortalSettings boards={boards.data ?? []} />
 
 	<section class="card" aria-labelledby="types-h">
 		<header class="border-border flex items-center justify-between gap-3 border-b px-5 py-3">
 			<div>
 				<h2 id="types-h" class="font-semibold">Ticket types</h2>
-				<p class="text-muted text-xs">Optional labels for reporting (incident, service request, …).</p>
+				<p class="text-muted text-xs">The kind of work (incident, service request, …), each with defaults for new tickets.</p>
 			</div>
 			<Button icon={Pencil} disabled={!meta.data} onclick={() => editTypes(meta.data!.types)}>Edit</Button>
 		</header>
 		<Async res={meta} compact>
 			{#snippet children(m)}
 				<div class="flex flex-wrap gap-1.5 px-5 py-3">
-					{#each m.types as t (t.id)}<Badge>{t.name}</Badge>{:else}<span class="text-muted text-sm">None</span>{/each}
+					{#each m.types as t (t.id)}<Badge title={t.description || undefined}>{t.name}{t.archived ? ' (archived)' : ''}</Badge>{:else}<span class="text-muted text-sm">None</span>{/each}
 				</div>
 			{/snippet}
 		</Async>
@@ -321,16 +365,49 @@
 				<legend class="label">Statuses, in workflow order</legend>
 				<ol class="space-y-2">
 					{#each board.statuses as s, i (s.id ?? i)}
-						<li class="flex items-center gap-2">
-							<Input aria-label="Status name" class="min-w-0 flex-1" bind:value={s.name} required maxlength={60} />
-							<Select aria-label="Category of {s.name}" class="w-44" bind:value={s.category} options={categories.map((c) => ({ value: c.value, label: c.label }))} />
-							<IconButton icon={ArrowUp} size="sm" label="Move {s.name} up" disabled={i === 0} onclick={() => move(i, -1)} />
-							<IconButton icon={ArrowDown} size="sm" label="Move {s.name} down" disabled={i === board.statuses.length - 1} onclick={() => move(i, 1)} />
-							<IconButton icon={X} size="sm" label="Remove {s.name}" disabled={board.statuses.length === 1} onclick={() => board!.statuses.splice(i, 1)} />
+						<li>
+							<div class="flex items-center gap-2">
+								<IconButton icon={s.open ? ChevronDown : ChevronRight} size="sm" label="{s.open ? 'Hide' : 'Show'} options for {s.name}" onclick={() => (s.open = !s.open)} />
+								<Input aria-label="Status name" class="min-w-0 flex-1" bind:value={s.name} required maxlength={60} />
+								<Select
+									aria-label="Category of {s.name}"
+									class="w-44"
+									bind:value={s.category}
+									onchange={() => {
+										s.sla_pause = pauses(s.category);
+										if (s.category === 'resolved' || s.category === 'closed') s.is_default = false;
+									}}
+									options={categories.map((c) => ({ value: c.value, label: c.label }))}
+								/>
+								<IconButton icon={ArrowUp} size="sm" label="Move {s.name} up" disabled={i === 0} onclick={() => move(i, -1)} />
+								<IconButton icon={ArrowDown} size="sm" label="Move {s.name} down" disabled={i === board.statuses.length - 1} onclick={() => move(i, 1)} />
+								<IconButton icon={X} size="sm" label="Remove {s.name}" disabled={board.statuses.length === 1} onclick={() => board!.statuses.splice(i, 1)} />
+							</div>
+							{#if s.is_default || s.sla_pause !== pauses(s.category) || s.require_resolution || s.require_time || s.portal_label}
+								<p class="text-muted mt-1 ml-9 text-xs">
+									{[s.is_default && 'new tickets start here', s.sla_pause && 'SLA paused', s.require_resolution && 'needs a resolution', s.require_time && 'needs time logged', s.portal_label && `clients see “${s.portal_label}”`].filter(Boolean).join(' · ')}
+								</p>
+							{/if}
+							{#if s.open}
+								<div class="border-border mt-2 ml-9 grid gap-3 rounded-md border p-3 sm:grid-cols-2">
+									<Field label="Clients see it as" id="st-label-{i}" hint="Empty: the name.">
+										<Input id="st-label-{i}" bind:value={s.portal_label} maxlength={60} placeholder={s.name} />
+									</Field>
+									<Field label="Colour" id="st-color-{i}">
+										<Select id="st-color-{i}" class="w-full" bind:value={s.color} options={[{ value: '', label: 'By category' }, ...colors.map((c) => ({ value: c, label: c[0].toUpperCase() + c.slice(1) }))]} />
+									</Field>
+									<div class="flex flex-col items-start gap-2 sm:col-span-2">
+										<Checkbox checked={s.is_default} disabled={s.category === 'resolved' || s.category === 'closed'} onchange={(on: boolean) => (on ? setDefault(i) : (s.is_default = false))}>New tickets start here</Checkbox>
+										<Checkbox bind:checked={s.sla_pause}>Pause the SLA clock</Checkbox>
+										<Checkbox bind:checked={s.require_resolution}>Needs a resolution to move here</Checkbox>
+										<Checkbox bind:checked={s.require_time}>Needs time logged to move here</Checkbox>
+									</div>
+								</div>
+							{/if}
 						</li>
 					{/each}
 				</ol>
-				<Button size="sm" variant="ghost" icon={Plus} class="mt-2" onclick={() => board!.statuses.push({ name: '', category: 'open' })}>Add status</Button>
+				<Button size="sm" variant="ghost" icon={Plus} class="mt-2" onclick={() => board!.statuses.push(statusDraft('', 'open'))}>Add status</Button>
 				{#if missing.length}<p class="text-danger mt-2 text-xs" role="alert">A board needs a status in each of: {missing.map((c) => categoryOf(c).label).join(', ')}.</p>{/if}
 				<dl class="text-muted mt-3 grid gap-x-3 gap-y-1 text-xs sm:grid-cols-[9rem_1fr]">
 					{#each categories as c (c.value)}<dt class="font-medium">{c.label}</dt><dd>{c.hint}</dd>{/each}
@@ -356,6 +433,24 @@
 					{/if}
 				</fieldset>
 			</div>
+			<div class="grid gap-3 sm:grid-cols-2">
+				<Field label="Close resolved tickets after (days)" id="bd-close" hint="Empty: the server's setting.">
+					<Input id="bd-close" type="number" min="1" max="365" bind:value={board.auto_close_days} />
+				</Field>
+				<Field label="Replies go out from" id="bd-mailbox">
+					<Select id="bd-mailbox" class="w-full" bind:value={board.mailbox_id} options={[{ value: '', label: 'The ticket’s mailbox' }, ...(mailboxes.data ?? []).map((m) => ({ value: m.id, label: `${m.name} (${m.address})` }))]} />
+				</Field>
+				<Field label="Remind a waiting client every (days)" id="bd-remind" hint="Empty: no reminders.">
+					<Input id="bd-remind" type="number" min="1" max="90" bind:value={board.waiting_remind_days} />
+				</Field>
+				<Field label="Reminders" id="bd-reminders">
+					<Input id="bd-reminders" type="number" min="0" max="5" bind:value={board.waiting_reminders} disabled={!board.waiting_remind_days} />
+				</Field>
+			</div>
+			<div class="space-y-2">
+				<Switch bind:checked={board.waiting_close} disabled={!board.waiting_remind_days}>Resolve the ticket after the last reminder</Switch>
+				<Switch bind:checked={board.archived}>Archived: not offered for new tickets</Switch>
+			</div>
 		</form>
 		{#snippet footer()}
 			<Button onclick={() => (board = null)}>Cancel</Button>
@@ -365,16 +460,39 @@
 {/if}
 
 {#if types}
-	<Modal title="Ticket types" onclose={() => (types = null)} size="sm">
+	<Modal title="Ticket types" onclose={() => (types = null)} size="md">
 		<form id="types-form" class="space-y-2" onsubmit={saveTypes}>
 			{#each types as t, i (t.id ?? i)}
-				<div class="flex items-center gap-2">
-					<Input aria-label="Type name" class="min-w-0 flex-1" bind:value={t.name} maxlength={60} />
-					<IconButton icon={X} size="sm" label="Remove {t.name}" onclick={() => types!.splice(i, 1)} />
+				<div>
+					<div class="flex items-center gap-2">
+						<IconButton icon={t.open ? ChevronDown : ChevronRight} size="sm" label="{t.open ? 'Hide' : 'Show'} options for {t.name}" onclick={() => (t.open = !t.open)} />
+						<Input aria-label="Type name" class="min-w-0 flex-1" bind:value={t.name} maxlength={60} />
+						{#if t.archived}<Badge>Archived</Badge>{/if}
+						<IconButton icon={X} size="sm" label="Remove {t.name}" onclick={() => types!.splice(i, 1)} />
+					</div>
+					{#if t.open}
+						<div class="border-border mt-2 ml-9 grid gap-3 rounded-md border p-3 sm:grid-cols-2">
+							<Field label="Description" id="ty-desc-{i}" class="sm:col-span-2"><Input id="ty-desc-{i}" bind:value={t.description} maxlength={500} /></Field>
+							<Field label="Default board" id="ty-board-{i}">
+								<Select id="ty-board-{i}" class="w-full" bind:value={t.default_board_id} options={[{ value: '', label: 'None' }, ...(boards.data ?? []).map((b) => ({ value: b.id, label: b.name }))]} />
+							</Field>
+							<Field label="Default priority" id="ty-prio-{i}">
+								<Select id="ty-prio-{i}" class="w-full" bind:value={t.default_priority} options={[{ value: '', label: 'None' }, ...priorities.map((p) => ({ value: String(p.value), label: p.label }))]} />
+							</Field>
+							<Field label="Template" id="ty-tpl-{i}" class="sm:col-span-2">
+								<Select id="ty-tpl-{i}" class="w-full" bind:value={t.template_id} options={[{ value: '', label: 'None' }, ...(templates.data ?? []).map((x) => ({ value: x.id, label: x.name }))]} />
+							</Field>
+							<div class="flex flex-col items-start gap-2 sm:col-span-2">
+								<Checkbox bind:checked={t.portal_visible}>Clients can choose it in the portal</Checkbox>
+								<Checkbox bind:checked={t.requires_approval}>Needs approval</Checkbox>
+								<Checkbox bind:checked={t.archived}>Archived</Checkbox>
+							</div>
+						</div>
+					{/if}
 				</div>
 			{/each}
-			<Button size="sm" variant="ghost" icon={Plus} onclick={() => types!.push({ name: '' })}>Add type</Button>
-			<p class="hint">Removing a type leaves its tickets without one.</p>
+			<Button size="sm" variant="ghost" icon={Plus} onclick={() => types!.push(typeDraft())}>Add type</Button>
+			<p class="hint">Removing a type leaves its tickets without one. Defaults apply to new tickets, to fields left empty.</p>
 		</form>
 		{#snippet footer()}
 			<Button onclick={() => (types = null)}>Cancel</Button>

@@ -12,7 +12,13 @@
 	import TicketStatus from './TicketStatus.svelte';
 
 	/** The ticket page's title, crumbs, quick actions and the merged / triage banners. */
-	let { t, tech, onpatch, onmerge }: { t: TicketDetail; tech: boolean; onpatch: (body: Record<string, unknown>, done?: string) => void; onmerge: () => void } = $props();
+	let {
+		t,
+		tech,
+		onpatch,
+		onstatus,
+		onmerge
+	}: { t: TicketDetail; tech: boolean; onpatch: (body: Record<string, unknown>, done?: string) => void; onstatus: (statusId: string) => void; onmerge: () => void } = $props();
 </script>
 
 <PageHeader
@@ -33,7 +39,7 @@
 	{#snippet actions()}
 		{#if tech && !t.merged_into}
 			{#if t.assignee_id !== session.user?.id}<Button icon={UserCheck} onclick={() => onpatch({ assignee_id: session.user!.id }, 'Assigned to you.')}>Assign to me</Button>{/if}
-			<Select aria-label="Status" class="w-44" value={t.status_id} onchange={(e) => onpatch({ status_id: e.currentTarget.value })} options={t.statuses.map((s) => ({ value: s.id, label: s.name }))} />
+			<Select aria-label="Status" class="w-44" value={t.status_id} onchange={(e) => onstatus(e.currentTarget.value)} options={t.statuses.map((s) => ({ value: s.id, label: s.name }))} />
 		{/if}
 	{/snippet}
 </PageHeader>
