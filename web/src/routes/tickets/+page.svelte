@@ -10,6 +10,7 @@
 	import { prefs, setPref } from '#lib/prefs.svelte.js';
 	import { resource } from '#lib/resource.svelte.js';
 	import { clientId, currentClient } from '#lib/scope.svelte.js';
+	import { allowedStatuses } from '#lib/servicedesk/rules.js';
 	import { categories, priorities, ticketMeta, ticketNumber } from '#lib/servicedesk/tickets.svelte.js';
 	import type { SavedViewDefault, TicketGroup, TicketSavedView, TicketViewCounts } from '#lib/servicedesk/types.js';
 	import { activeFilterCount, builtinViews, exportCsv, groupings, listParams, withStatusGate } from '#lib/servicedesk/views.svelte.js';
@@ -220,7 +221,7 @@
 		return true;
 	}
 	const pickOptions = $derived(
-		!picking ? [] : picking.kind === 'priority' ? priorities.map((p) => ({ value: String(p.value), label: p.label })) : (meta?.boards.find((b) => b.id === picking!.t.board_id)?.statuses ?? []).map((s) => ({ value: s.id, label: s.name }))
+		!picking ? [] : picking.kind === 'priority' ? priorities.map((p) => ({ value: String(p.value), label: p.label })) : allowedStatuses(meta?.workflow, picking.t.board_id, picking.t.status_id, meta?.boards.find((b) => b.id === picking!.t.board_id)?.statuses ?? [], can('admin')).map((s) => ({ value: s.id, label: s.name }))
 	);
 	function pick(v: string) {
 		const p = picking!;

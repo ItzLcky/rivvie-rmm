@@ -121,6 +121,8 @@ pub struct Workspace {
     contact: Option<Value>,
     /// The client card: `{id, name, billing_address, sla_policy_name}`.
     client: Option<Value>,
+    /// The latest approval chain's state (T3): `none`, `pending`, `approved` or `rejected`.
+    approval_state: String,
 }
 
 async fn workspace(st: &AppState, u: &User, t: &TicketRow) -> ApiResult<Workspace> {
@@ -178,7 +180,8 @@ async fn workspace(st: &AppState, u: &User, t: &TicketRow) -> ApiResult<Workspac
     .bind(t.client_id)
     .fetch_optional(&mut *db)
     .await?;
-    Ok(Workspace { summary, custom_fields, links, merged, alerts, alert_notes, contact, client })
+    let approval_state = crate::ticket_approvals::state(&mut db, t.id).await?;
+    Ok(Workspace { summary, custom_fields, links, merged, alerts, alert_notes, contact, client, approval_state })
 }
 
 pub async fn get(State(st): State<Arc<AppState>>, u: User, Path(id): Path<Uuid>) -> ApiResult<Json<TicketDetail>> {

@@ -18,6 +18,7 @@
 	import type { DocRow } from '#lib/docs/types.js';
 	import ActivityLog from '#lib/components/ticket/ActivityLog.svelte';
 	import AgentsPanel from '#lib/components/ticket/AgentsPanel.svelte';
+	import ApprovalsPanel from '#lib/components/ticket/ApprovalsPanel.svelte';
 	import AttachmentsPanel from '#lib/components/ticket/AttachmentsPanel.svelte';
 	import CascadePrompt from '#lib/components/ticket/CascadePrompt.svelte';
 	import Composer from '#lib/components/ticket/Composer.svelte';
@@ -26,6 +27,7 @@
 	import MergeModal from '#lib/components/ticket/MergeModal.svelte';
 	import PinnedSummary from '#lib/components/ticket/PinnedSummary.svelte';
 	import ProjectTaskModal from '#lib/components/ticket/ProjectTaskModal.svelte';
+	import RecurringModal from '#lib/components/ticket/RecurringModal.svelte';
 	import PropertiesPanel from '#lib/components/ticket/PropertiesPanel.svelte';
 	import RelatedPanel from '#lib/components/ticket/RelatedPanel.svelte';
 	import SlaPanel from '#lib/components/ticket/SlaPanel.svelte';
@@ -134,8 +136,8 @@
 			{ value: 'tasks', label: 'Tasks', hidden: !tech || !t?.client_id },
 			{ value: 'time', label: 'Time & charges', hidden: !tech },
 			{ value: 'related', label: 'Related', count: t ? t.children.length + t.links.length + (t.parent_id ? 1 : 0) || undefined : undefined },
-			// T3 mounts the Approvals tab here (ApprovalsPanel), shown when the ticket has any:
-			// { value: 'approvals', label: 'Approvals', hidden: !t?.approvals?.length },
+			// When it has a chain, its type needs one, or someone asked for one from the header.
+			{ value: 'approvals', label: 'Approvals', hidden: !tech || !(t && (t.approval_state !== 'none' || requested === 'approvals' || meta?.types.find((x) => x.id === t.type_id)?.requires_approval)) },
 			{ value: 'activity', label: 'Activity' }
 		];
 	});
@@ -145,11 +147,14 @@
 	let merging = $state(false);
 	let splitting = $state(false);
 	let projecting = $state(false);
+	let recurring = $state(false);
 	let relatedFocus = $state<'link' | 'parent' | null>(null);
 	async function action(a: HeaderAction) {
 		if (a === 'merge') merging = true;
 		else if (a === 'split') splitting = true;
 		else if (a === 'project') projecting = true;
+		else if (a === 'recurring') recurring = true;
+		else if (a === 'approval') await showTab('approvals');
 		else if (a === 'link' || a === 'parent') {
 			relatedFocus = a;
 			await showTab('related');
@@ -162,7 +167,6 @@
 				toast.error(err);
 			}
 		}
-		// T3: 'recurring' opens RecurringModal here.
 	}
 
 	// --- presence and "a reply arrived while you were writing" --------------------------------------------
@@ -203,7 +207,7 @@
 		<div class="grid gap-4 lg:grid-cols-[minmax(0,1fr)_19rem]"><div class="card space-y-3 p-4"><Skeleton lines={8} /></div><div class="card p-4"><Skeleton lines={10} /></div></div>
 	{/snippet}
 	{#snippet children(t)}
-		<TicketHeader {t} {tech} others={people.others} {nav} onpatch={patch} onstatus={setStatus} onfollow={follow} onaction={action} />
+		<TicketHeader {t} {tech} others={people.others} {nav} workflow={meta?.workflow} onpatch={patch} onstatus={setStatus} onfollow={follow} onaction={action} />
 
 		{#if width !== 'wide'}<Tabs label="Ticket" items={tabs} value={tab} onchange={showTab} class="mb-4 print:hidden" />{/if}
 
@@ -256,10 +260,11 @@
 						<TimeCharges {t} {tech} onpatch={patch} />
 					{:else if tab === 'related'}
 						<RelatedPanel {t} {tech} ctx={ctx.data ?? null} focus={relatedFocus} onpatch={patch} onchange={reload} />
+					{:else if tab === 'approvals' && tech}
+						<ApprovalsPanel ticketId={t.id} clientId={t.client_id} onchange={reload} />
 					{:else if tab === 'activity'}
 						<ActivityLog {t} />
 					{/if}
-					<!-- T3: {:else if tab === 'approvals'} <ApprovalsPanel {t} onchange={reload} /> -->
 				</div>
 			{/if}
 
@@ -276,7 +281,7 @@
 		{#if merging}<MergeModal {t} onclose={() => (merging = false)} />{/if}
 		{#if splitting}<SplitModal {t} onclose={() => (splitting = false)} />{/if}
 		{#if projecting}<ProjectTaskModal {t} onclose={() => (projecting = false)} ondone={reload} />{/if}
-		<!-- T3: {#if recurring}<RecurringModal {t} onclose={() => (recurring = false)} />{/if} -->
+		{#if recurring}<RecurringModal from={t} onclose={() => (recurring = false)} />{/if}
 		<CascadePrompt />
 	{/snippet}
 </Async>

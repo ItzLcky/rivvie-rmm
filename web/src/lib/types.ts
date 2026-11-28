@@ -1,5 +1,5 @@
 // Service desk types added by the ticketing revamp live in servicedesk/types.ts.
-import type { BoardOptions, StatusOptions, TicketBilling, TicketCategory, TicketChild, TicketFieldDef, TicketFieldScope, TicketPerson, TicketTag, TicketWorkspace, TypeOptions } from './servicedesk/types.js';
+import type { BoardOptions, StatusOptions, TicketBilling, TicketCategory, TicketChild, TicketFieldDef, TicketFieldScope, TicketPerson, TicketTag, TicketWorkflow, TicketWorkspace, TypeOptions } from './servicedesk/types.js';
 export type * from './servicedesk/types.js';
 
 export type Role = 'admin' | 'technician' | 'readonly';
@@ -307,6 +307,8 @@ export interface TicketMeta {
 	tags?: TicketTag[];
 	/** Ticket custom field definitions (T4). Older servers: absent. */
 	custom_fields?: TicketFieldDef[];
+	/** Board transitions and approval holds (T3). Older servers: absent (any move). */
+	workflow?: TicketWorkflow;
 }
 
 export interface Ticket {

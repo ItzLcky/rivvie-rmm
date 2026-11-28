@@ -1,20 +1,22 @@
 <script lang="ts">
 	import { ChevronDown, CircleCheck, RotateCcw } from '@lucide/svelte';
 	import { cx } from '#lib/format.js';
+	import { allowedStatuses } from '#lib/servicedesk/rules.js';
 	import { categoryOf, DONE } from '#lib/servicedesk/tickets.svelte.js';
-	import type { TicketDetail } from '#lib/types.js';
+	import { can } from '#lib/session.svelte.js';
+	import type { TicketDetail, TicketWorkflow } from '#lib/types.js';
 	import { dotClasses } from '#lib/ui/Badge.svelte';
 	import { buttonBase, buttonVariants } from '#lib/ui/Button.svelte';
 	import Menu, { type MenuItem } from '#lib/ui/Menu.svelte';
 
 	/**
 	 * The status as a split button: the main half takes the usual next step (resolve, or reopen
-	 * a finished ticket), the arrow lists every status the ticket may move to. Allowed moves come
-	 * from `t.allowed_status_ids` (board transitions, T3); without it every status is offered.
+	 * a finished ticket), the arrow lists every status the ticket may move to. Only the board's
+	 * allowed moves are offered (`workflow` from the ticket meta; admins may make any).
 	 */
-	let { t, onstatus }: { t: TicketDetail; onstatus: (statusId: string) => void } = $props();
+	let { t, workflow, onstatus }: { t: TicketDetail; workflow?: TicketWorkflow; onstatus: (statusId: string) => void } = $props();
 
-	const allowed = $derived(t.statuses.filter((s) => s.id !== t.status_id && (!t.allowed_status_ids || t.allowed_status_ids.includes(s.id))));
+	const allowed = $derived(allowedStatuses(workflow, t.board_id, t.status_id, t.statuses, can('admin')).filter((s) => s.id !== t.status_id));
 	const done = $derived(DONE.includes(t.status_category));
 	const quick = $derived(done ? allowed.find((s) => s.category === 'open') ?? allowed.find((s) => !DONE.includes(s.category)) : allowed.find((s) => s.category === 'resolved'));
 	const cat = $derived(categoryOf(t.status_category));

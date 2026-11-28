@@ -262,8 +262,8 @@ export interface TicketWorkspace {
 	client: TicketClientCard | null;
 	/** From the ticket row, as in the list. */
 	tags: TicketTag[];
-	/** The statuses the ticket may move to (board transitions, T3). Absent or null: any. */
-	allowed_status_ids?: string[] | null;
+	/** The latest approval chain's state (T3). */
+	approval_state: TicketApprovals['state'];
 }
 
 /** A ticket in a short list (the contact's others, the same device's). */

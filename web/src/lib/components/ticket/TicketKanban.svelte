@@ -4,12 +4,13 @@
 	import { cx, num } from '#lib/format.js';
 	import { liveReload } from '#lib/live.svelte.js';
 	import { resource } from '#lib/resource.svelte.js';
-	import { categoryOf, ticketNumber } from '#lib/servicedesk/tickets.svelte.js';
+	import { allowedStatuses } from '#lib/servicedesk/rules.js';
+	import { categoryOf, ticketMeta, ticketNumber } from '#lib/servicedesk/tickets.svelte.js';
 	import type { Kanban, KanbanColumn, ListTicket } from '#lib/servicedesk/types.js';
 	import { withStatusGate } from '#lib/servicedesk/views.svelte.js';
 	import { can } from '#lib/session.svelte.js';
 	import { toast } from '#lib/toast.svelte.js';
-	import type { Ticket } from '#lib/types.js';
+	import type { Ticket, TicketWorkflow } from '#lib/types.js';
 	import Button from '#lib/ui/Button.svelte';
 	import ErrorState from '#lib/ui/ErrorState.svelte';
 	import Skeleton from '#lib/ui/Skeleton.svelte';
@@ -31,6 +32,12 @@
 	const dot: Record<string, string> = { info: 'bg-info', accent: 'bg-accent', warning: 'bg-warning', success: 'bg-success', danger: 'bg-danger', neutral: 'bg-subtle' };
 	const initials = (n: string | null) => (n ?? '').split(/\s+/).filter(Boolean).slice(0, 2).map((w) => w[0]!.toUpperCase()).join('');
 	const editable = $derived(can('technician'));
+	// The board's allowed moves (transitions); admins may make any.
+	let workflow = $state<TicketWorkflow | undefined>(undefined);
+	$effect(() => {
+		ticketMeta().then((m) => (workflow = m.workflow));
+	});
+	const mayMove = (t: ListTicket, to: string) => allowedStatuses(workflow, boardId, t.status_id, [{ id: to }], can('admin')).length > 0;
 
 	async function more(c: KanbanColumn<ListTicket>) {
 		if (!c.next) return;
@@ -48,6 +55,10 @@
 	async function move(t: ListTicket, to: string, index: number) {
 		const target = columns.find((c) => c.status.id === to);
 		if (!target) return;
+		if (!mayMove(t, to)) {
+			toast.error(`This board doesn't allow moving ${ticketNumber(t.number)} from ${t.status_name} to ${target.status.name}.`);
+			return;
+		}
 		const rest = target.items.filter((x) => x.id !== t.id);
 		const i = Math.max(0, Math.min(index, rest.length));
 		const above = rest[i - 1]?.id ?? null;
@@ -139,7 +150,7 @@
 		return [
 			...(i > 0 ? [{ value: 'up', label: 'Move up' }] : []),
 			...(col && i >= 0 && i < col.items.length - 1 ? [{ value: 'down', label: 'Move down' }] : []),
-			...columns.filter((c) => c.status.id !== t.status_id).map((c) => ({ value: c.status.id, label: `To ${c.status.name}` }))
+			...columns.filter((c) => c.status.id !== t.status_id && mayMove(t, c.status.id)).map((c) => ({ value: c.status.id, label: `To ${c.status.name}` }))
 		];
 	});
 	function pickMove(v: string) {

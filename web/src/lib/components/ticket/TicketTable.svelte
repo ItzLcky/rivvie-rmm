@@ -34,7 +34,9 @@
 	import { createRawSnippet, type Snippet } from 'svelte';
 	import { ChevronDown, Network, Paperclip, Star } from '@lucide/svelte';
 	import { ago, cx, datetime } from '#lib/format.js';
+	import { allowedStatuses } from '#lib/servicedesk/rules.js';
 	import { priorities, ticketNumber } from '#lib/servicedesk/tickets.svelte.js';
+	import { can } from '#lib/session.svelte.js';
 	import type { ListTicket } from '#lib/servicedesk/types.js';
 	import type { CustomField, Page, Ticket, TicketMeta } from '#lib/types.js';
 	import DataTable, { type Column, type Section } from '#lib/ui/DataTable.svelte';
@@ -115,7 +117,7 @@
 		const v = lt(t).field_values?.[f.id];
 		return v === undefined || v === null ? '' : typeof v === 'boolean' ? (v ? 'Yes' : 'No') : String(v);
 	};
-	const statusesOf = (t: Ticket) => edit?.meta.boards.find((b) => b.id === t.board_id)?.statuses ?? [];
+	const statusesOf = (t: Ticket) => allowedStatuses(edit?.meta.workflow, t.board_id, t.status_id, edit?.meta.boards.find((b) => b.id === t.board_id)?.statuses ?? [], can('admin'));
 	const owners = (t: Ticket) => (edit?.meta.technicians ?? []).filter((u) => u.client_ids === null || (t.client_id !== null && u.client_ids.includes(t.client_id)));
 
 	const base: Column<Ticket>[] = $derived([

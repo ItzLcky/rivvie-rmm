@@ -14,7 +14,9 @@
 		Pencil,
 		Phone,
 		Printer,
+		Repeat,
 		Scissors,
+		ShieldCheck,
 		TriangleAlert,
 		UserCheck,
 		Users
@@ -24,7 +26,7 @@
 	import { names, severityTone } from '#lib/servicedesk/workspace.svelte.js';
 	import { session } from '#lib/session.svelte.js';
 	import { toast } from '#lib/toast.svelte.js';
-	import type { PresenceViewer, Ticket, TicketDetail } from '#lib/types.js';
+	import type { PresenceViewer, Ticket, TicketDetail, TicketWorkflow } from '#lib/types.js';
 	import Badge, { toneClasses } from '#lib/ui/Badge.svelte';
 	import Breadcrumbs from '#lib/ui/Breadcrumbs.svelte';
 	import Button from '#lib/ui/Button.svelte';
@@ -36,7 +38,7 @@
 	import SlaBadge from './SlaBadge.svelte';
 	import StatusButton from './StatusButton.svelte';
 
-	export type HeaderAction = 'merge' | 'split' | 'link' | 'parent' | 'recurring' | 'kb' | 'project';
+	export type HeaderAction = 'merge' | 'split' | 'link' | 'parent' | 'recurring' | 'approval' | 'kb' | 'project';
 
 	/**
 	 * The ticket page's header: number and subject (edited in place), status, priority, the
@@ -48,6 +50,7 @@
 		tech,
 		others = [],
 		nav = null,
+		workflow,
 		onpatch,
 		onstatus,
 		onfollow,
@@ -58,6 +61,8 @@
 		/** Other people on the ticket now (presence). */
 		others?: PresenceViewer[];
 		nav?: { prev: Ticket | null; next: Ticket | null; position: number; total: number } | null;
+		/** Board transitions, for the status button. */
+		workflow?: TicketWorkflow;
 		onpatch: (body: Record<string, unknown>, done?: string) => void;
 		onstatus: (statusId: string) => void;
 		onfollow: (on: boolean) => void;
@@ -96,7 +101,8 @@
 					...(!t.parent_id && !t.children.length ? [{ label: 'Make a child of…', icon: Users, onSelect: () => onaction('parent') }] : []),
 					{ label: 'Merge into another ticket…', icon: GitMerge, onSelect: () => onaction('merge') },
 					{ label: 'Split off an entry…', icon: Scissors, onSelect: () => onaction('split') },
-					// T3 mounts "Make recurring" here (RecurringModal): add { label: 'Make recurring…', onSelect: () => onaction('recurring') }.
+					...(t.client_id ? [{ label: 'Make recurring…', icon: Repeat, onSelect: () => onaction('recurring') }] : []),
+					...(t.approval_state === 'none' ? [{ label: 'Ask for approval…', icon: ShieldCheck, onSelect: () => onaction('approval') }] : []),
 					{ separator: true },
 					{ label: 'Turn into a knowledge base article', icon: BookOpen, onSelect: () => onaction('kb') },
 					...(t.client_id ? [{ label: 'Add to a project…', icon: FolderKanban, onSelect: () => onaction('project') }] : [])
@@ -145,7 +151,7 @@
 
 	<div class="mt-3 flex flex-wrap items-center gap-x-3 gap-y-2">
 		{#if editable}
-			<StatusButton {t} {onstatus} />
+			<StatusButton {t} {workflow} {onstatus} />
 			<Menu items={priorityMenu} label="Change priority">
 				{#snippet trigger(props)}<button {...props} type="button" class="cursor-pointer rounded-full" title="Change priority"><PriorityBadge priority={t.priority} long /></button>{/snippet}
 			</Menu>
