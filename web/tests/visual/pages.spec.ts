@@ -179,6 +179,8 @@ const phone: [string, string][] = [
 	['agent-security-realtime', '/agents/a-6?tab=security'],
 	['tickets', '/tickets'],
 	['ticket', '/tickets/t-1'],
+	['ticket-details', '/tickets/t-1?tab=details'],
+	['ticket-client', '/tickets/t-1?tab=client'],
 	['policies', '/policies'],
 	['policy-set', '/policies/sets/ps-acme-win'],
 	['policy-set-patching', '/policies/sets/ps-acme-tills?section=patching'],
@@ -633,6 +635,80 @@ for (const theme of ['light', 'dark'] as const) {
 			await page.getByRole('textbox', { name: 'Resolution' }).fill('Replaced the drum; test page prints clean.');
 			await settle(page);
 			await expect(page.getByRole('form', { name: 'Reply, add a note or resolve' })).toHaveScreenshot(`${theme}-ticket-resolution.png`);
+		});
+
+		// Ticket workspace (T4): the page's tabs, the tablet layout, prev/next, the new-ticket drawer, presence, fields.
+		for (const tab of ['tasks', 'time', 'related', 'activity']) {
+			test(`ticket ${tab} tab`, async ({ page }) => {
+				await mockApi(page);
+				await page.goto(`/tickets/t-1?tab=${tab}`);
+				await settle(page);
+				await expect(page).toHaveScreenshot(`${theme}-ticket-${tab}.png`, { fullPage: true });
+				await axe(page);
+			});
+		}
+		test('ticket on a tablet', async ({ page }) => {
+			await page.setViewportSize({ width: 1024, height: 900 });
+			await mockApi(page);
+			await page.goto('/tickets/t-1');
+			await settle(page);
+			await expect(page.getByRole('tab', { name: 'Client' })).toBeVisible();
+			await expect(page).toHaveScreenshot(`${theme}-ticket-tablet.png`, { fullPage: true });
+			await page.getByRole('tab', { name: 'Client' }).click();
+			await expect(page.getByRole('heading', { name: 'Their devices' })).toBeVisible();
+			await settle(page);
+			await expect(page).toHaveScreenshot(`${theme}-ticket-tablet-client.png`, { fullPage: true });
+		});
+		test('ticket presence and previous / next', async ({ page }) => {
+			await page.addInitScript(() => sessionStorage.setItem('tickets:list-query', 'view=all'));
+			await mockApi(page);
+			await page.goto('/tickets/t-1');
+			await settle(page);
+			await expect(page.getByText('Terry Tech is replying.')).toBeVisible();
+			await expect(page.getByRole('navigation', { name: 'Tickets in your list' })).toBeVisible();
+			await expect(page.locator('header').first()).toHaveScreenshot(`${theme}-ticket-header.png`);
+			await axe(page);
+		});
+		test('ticket subject and status', async ({ page }) => {
+			await mockApi(page);
+			await page.goto('/tickets/t-1');
+			await settle(page);
+			await page.getByRole('button', { name: 'Edit subject' }).click();
+			await expect(page.getByRole('textbox', { name: 'Subject' })).toBeFocused();
+			await page.keyboard.press('Escape');
+			await page.getByRole('button', { name: 'Change status' }).click();
+			await expect(page.getByRole('menuitem', { name: /Waiting on client/ }).first()).toBeVisible();
+			await page.waitForTimeout(300);
+			await expect(page).toHaveScreenshot(`${theme}-ticket-status-menu.png`);
+		});
+		test('new ticket drawer', async ({ page }) => {
+			await mockApi(page);
+			await page.goto('/clients/c-acme?tab=tickets');
+			await settle(page);
+			await page.getByRole('button', { name: 'New ticket', exact: true }).click();
+			const drawer = page.getByRole('dialog', { name: 'New ticket' });
+			await expect(drawer.getByLabel('Subject')).toBeVisible();
+			await drawer.getByLabel('Type').selectOption({ label: 'Incident' });
+			await expect(drawer.getByLabel('Room')).toBeVisible();
+			await expect(drawer.getByRole('button', { name: 'Open ticket' })).toBeDisabled();
+			await settle(page);
+			await expect(page).toHaveScreenshot(`${theme}-new-ticket.png`);
+			await axe(page);
+			await drawer.getByRole('radio', { name: 'Log a call' }).or(drawer.getByRole('button', { name: 'Log a call' })).click();
+			await expect(page.getByRole('dialog', { name: 'Log a call' }).getByLabel('Minutes on the call')).toBeVisible();
+			await page.waitForTimeout(300);
+			await expect(page).toHaveScreenshot(`${theme}-log-call.png`);
+		});
+		test('ticket field settings', async ({ page }) => {
+			await mockApi(page);
+			await page.goto('/settings/fields');
+			await settle(page);
+			await page.getByRole('button', { name: 'Edit PO number' }).click();
+			const dialog = page.getByRole('dialog', { name: 'Edit PO number' });
+			await expect(dialog.getByRole('checkbox', { name: 'Service Desk' })).toBeChecked();
+			await settle(page);
+			await expect(page).toHaveScreenshot(`${theme}-ticket-field.png`);
+			await axe(page);
 		});
 
 		test('report schedule drawer', async ({ page }) => {

@@ -59,6 +59,8 @@
 //! (BitLocker escrow and local admin rotation, through the agent's fakes).
 //! `RMM_E2E_ONLY=ticketing_core` runs only the ticketing core section (categories, status
 //! behaviour, parent and child tickets, snoozing, resources and followers; after enrollment).
+//! `RMM_E2E_ONLY=ticket_workspace` runs only the ticket workspace section (custom fields on
+//! tickets, links, presence, alert notes, context and devices, convert).
 //! `RMM_E2E_ONLY=tray` runs only the tray app section (the headless `rmm-agent tray` over a1's
 //! real Unix socket).
 //!
@@ -652,6 +654,11 @@ async fn run(server: &mut Server, db: &sqlx::PgPool, dir: &Path) -> Result<(), S
     }
     if std::env::var("RMM_E2E_ONLY").as_deref() == Ok("ticketing_core") {
         ticketing_core(&url, &admin, db, a_id, b_id).await;
+        a1.kill();
+        return Ok(());
+    }
+    if std::env::var("RMM_E2E_ONLY").as_deref() == Ok("ticket_workspace") {
+        ticket_workspace(&url, &admin, db, &id1, a_id, b_id).await;
         a1.kill();
         return Ok(());
     }
@@ -1291,6 +1298,7 @@ async fn run(server: &mut Server, db: &sqlx::PgPool, dir: &Path) -> Result<(), S
     }
     tickets(&url, &admin, &id1, a_id, b_id).await;
     ticketing_core(&url, &admin, db, a_id, b_id).await;
+    ticket_workspace(&url, &admin, db, &id1, a_id, b_id).await;
     if all {
         security(&admin, dir, &id1, &id3).await;
         sensor(&url, &admin, db, dir, &id1, a_id, b_id).await;
@@ -9475,3 +9483,4 @@ include!("e2e_parts/device_security.rs");
 include!("e2e_parts/vulnerabilities.rs");
 include!("e2e_parts/tray.rs");
 include!("e2e_parts/ticketing_core.rs");
+include!("e2e_parts/ticket_workspace.rs");

@@ -5,6 +5,7 @@
 import type { Page, Route } from '@playwright/test';
 import { readFileSync } from 'node:fs';
 import { coreDetail, coreMeta, coreRoute, coreTicket } from './mocks/core.js';
+import { ticketFieldDefs, workspaceDetail, workspaceMeta, workspacePost, workspaceRoute } from './mocks/workspace.js';
 
 export const NOW = new Date('2026-06-15T14:30:00Z');
 const ago = (mins: number) => new Date(NOW.getTime() - mins * 60_000).toISOString();
@@ -590,7 +591,7 @@ function ticketDetail(t: T) {
 		// Pages linked to the ticket, by title (clientDocs is defined further down).
 		docs: (ticketDocs[t.id] ?? []).map((id) => clientDocs.find((d) => d.id === id)!).sort((x, y) => x.title.localeCompare(y.title))
 			.map((d) => ({ id: d.id, title: d.title, category: d.category, updated_at: d.updated_at, updated_by_name: d.updated_by_name })),
-		statuses: boards.find((b) => b.id === t.board_id)!.statuses, reply_to: (t.contact_email as string) || (t.requester_email as string) || null, ...coreDetail(t.id, t.client_id)
+		statuses: boards.find((b) => b.id === t.board_id)!.statuses, reply_to: (t.contact_email as string) || (t.requester_email as string) || null, ...coreDetail(t.id, t.client_id), ...workspaceDetail(t.id, t.client_id)
 	};
 }
 const mailboxes = [
@@ -1733,9 +1734,11 @@ export async function mockApi(p: Page, opts: { signedIn?: boolean; ssoRequired?:
 			return json({ results: [{ agent_id: path.split('/')[2], outcome: 'sent', sender_id: 'a-3' }], sent: 1, no_mac: 0, no_sender: 0, online: 0, outcome: 'sent' });
 		if (route.request().method() === 'POST' && /^\/identity\/users\/[^/]+\/reset-password$/.test(path))
 			return json(route.request().postDataJSON()?.delivery === 'show' ? { ok: true, delivered: 'shown', password: 'Kq7#vRm2xP9-tLw4' } : { ok: true, delivered: 'vault', item_id: 'v-1' });
+		if (route.request().method() === 'POST' && workspacePost(path) !== undefined) return json(workspacePost(path));
 		if (route.request().method() !== 'GET') return json({ ok: true });
 		let m: RegExpMatchArray | null;
 		if (coreRoute(path) !== undefined) return json(coreRoute(path));
+		if (workspaceRoute(path) !== undefined) return json(workspaceRoute(path));
 		if (path === '/settings/public') return json({ company_name: 'Northwind IT', ...(opts.branded ? { branding } : {}) });
 		if ((m = path.match(/^\/(?:portal\/|settings\/|clients\/[^/]+\/)?branding\/(logo_light|logo_dark|icon)$/)) && brandImages[m[1]]) {
 			return route.fulfill({ status: 200, contentType: 'image/png', body: brandImages[m[1]] });
@@ -1763,7 +1766,7 @@ export async function mockApi(p: Page, opts: { signedIn?: boolean; ssoRequired?:
 		}
 		if ((m = path.match(/^\/vault\/([^/]+)$/))) return json(vaultDetail(m![1]));
 		if (path === '/tags') return json(tagsOut());
-		if (path === '/custom-fields') return json(fieldDefs.filter((f) => !q.get('entity') || f.entity === q.get('entity')));
+		if (path === '/custom-fields') return json([...fieldDefs, ...ticketFieldDefs].filter((f) => !q.get('entity') || f.entity === q.get('entity')));
 		if ((m = path.match(/^\/(agents|clients|sites)\/([^/]+)\/fields$/))) return json(fieldValues(m[1].slice(0, -1)).filter((f) => m![1] !== 'agents' || f.client_id !== 'c-acme' || m![2] === 'a-1' || m![2] === 'a-2' || m![2] === 'a-3'));
 		if ((m = path.match(/^\/agents\/([^/]+)\/notes$/))) return json(notes.filter((n) => n.agent_id === m![1]));
 		if (path === '/saved-views') return json(savedViews);
@@ -2059,7 +2062,7 @@ export async function mockApi(p: Page, opts: { signedIn?: boolean; ssoRequired?:
 		if (path.match(/^\/agents\/[^/]+\/services$/)) return json({ services, services_at: ago(3), alerting: ['nginx.service'] });
 		if (path.match(/^\/agents\/[^/]+\/log-events$/)) return json(logEvents);
 		if (path === '/tickets/summary') return json({ open: 4, mine: 1, unassigned: 2, triage: 1, waiting: 1, team: 0, breached: 0 });
-		if (path === '/tickets/meta') return json({ boards, types: ticketTypes, technicians: [{ id: 'u-1', name: 'Dana Admin', email: admin.email, client_ids: null }, { id: 'u-2', name: 'Terry Tech', email: 'terry@northwind.example', client_ids: ['c-acme', 'c-globex'] }], teams: [], ...coreMeta() });
+		if (path === '/tickets/meta') return json({ boards, types: ticketTypes, technicians: [{ id: 'u-1', name: 'Dana Admin', email: admin.email, client_ids: null }, { id: 'u-2', name: 'Terry Tech', email: 'terry@northwind.example', client_ids: ['c-acme', 'c-globex'] }], teams: [], ...coreMeta(), ...workspaceMeta() });
 		if (path === '/tickets') return json(page(ticketList(q), Number(q.get('limit') ?? 50)));
 		if ((m = path.match(/^\/tickets\/([^/]+)$/))) return json(ticketDetail(tickets.find((t) => t.id === m![1])!));
 		if (path === '/report-schedules') return json(reportSchedules);
