@@ -61,6 +61,8 @@
 //! behaviour, parent and child tickets, snoozing, resources and followers; after enrollment).
 //! `RMM_E2E_ONLY=ticket_rules` runs only the workflow and automation section (rules, pools,
 //! transitions, approvals, recurring tickets, waiting-on-client reminders; after enrollment).
+//! `RMM_E2E_ONLY=ticket_views` runs only the ticket list section (filters, grouping, kanban,
+//! unread, tags, bulk, export, saved views; after enrollment).
 //! `RMM_E2E_ONLY=tray` runs only the tray app section (the headless `rmm-agent tray` over a1's
 //! real Unix socket).
 //!
@@ -660,6 +662,11 @@ async fn run(server: &mut Server, db: &sqlx::PgPool, dir: &Path) -> Result<(), S
     }
     if std::env::var("RMM_E2E_ONLY").as_deref() == Ok("ticket_rules") {
         ticket_rules(&url, &admin, db, a_id).await;
+        a1.kill();
+        return Ok(());
+    }
+    if std::env::var("RMM_E2E_ONLY").as_deref() == Ok("ticket_views") {
+        ticket_views(&url, &admin, db, a_id, b_id).await;
         a1.kill();
         return Ok(());
     }
@@ -1300,6 +1307,7 @@ async fn run(server: &mut Server, db: &sqlx::PgPool, dir: &Path) -> Result<(), S
     tickets(&url, &admin, &id1, a_id, b_id).await;
     ticketing_core(&url, &admin, db, a_id, b_id).await;
     ticket_rules(&url, &admin, db, a_id).await;
+    ticket_views(&url, &admin, db, a_id, b_id).await;
     if all {
         security(&admin, dir, &id1, &id3).await;
         sensor(&url, &admin, db, dir, &id1, a_id, b_id).await;
@@ -8733,7 +8741,7 @@ async fn fields_tags_notes_views(url: &str, admin: &Api, db: &sqlx::PgPool, dir:
     assert_eq!((view["client_id"].as_str(), view["shared"].as_bool(), view["can_edit"].as_bool()), (Some(a_id), Some(false), Some(true)));
     let view_id = view["id"].as_str().unwrap().to_string();
     for (what, body) in [
-        ("another page", json!({ "page": "tickets", "name": "x", "query": "q=1" })),
+        ("a page without views", json!({ "page": "devices", "name": "x", "query": "q=1" })),
         ("an unknown key", json!({ "page": "agents", "name": "x", "query": "evil=1" })),
         ("a paging cursor", json!({ "page": "agents", "name": "x", "query": "after=abc" })),
         ("a client that isn't one", json!({ "page": "agents", "name": "x", "query": "client=nope" })),
@@ -9485,3 +9493,4 @@ include!("e2e_parts/vulnerabilities.rs");
 include!("e2e_parts/tray.rs");
 include!("e2e_parts/ticketing_core.rs");
 include!("e2e_parts/ticket_rules.rs");
+include!("e2e_parts/ticket_views.rs");

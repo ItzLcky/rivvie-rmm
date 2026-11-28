@@ -24,6 +24,18 @@
 				[['Enter'], 'Open the row'],
 				[['x'], 'Select the row']
 			]
+		},
+		{
+			title: 'Tickets',
+			rows: [
+				[['Space'], 'Preview the row'],
+				[['a'], 'Assign to me'],
+				[['s'], 'Set the status'],
+				[['p'], 'Set the priority'],
+				[['r'], 'Reply in the preview'],
+				[['g', '1–9'], 'Open a view'],
+				[['m'], 'Move a card on the board']
+			]
 		}
 	] as { title: string; rows: [string[], string][] }[];
 </script>

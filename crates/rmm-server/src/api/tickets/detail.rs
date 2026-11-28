@@ -101,6 +101,7 @@ pub struct TicketDetail {
 
 pub async fn get(State(st): State<Arc<AppState>>, u: User, Path(id): Path<Uuid>) -> ApiResult<Json<TicketDetail>> {
     let ticket = fetch(&st, &u, id).await?;
+    super::mark_read(&st, &u, id).await;
     let events = sqlx::query_as(
         "SELECT e.id, e.kind, e.public, e.author_id, e.author_contact_id,
                 CASE WHEN e.author_id IS NOT NULL THEN 'user' WHEN e.author_contact_id IS NOT NULL THEN 'contact' ELSE 'system' END AS author_kind,

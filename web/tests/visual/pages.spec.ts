@@ -102,6 +102,9 @@ const pages: [string, string][] = [
 	['account', '/account'],
 	['tickets', '/tickets'],
 	['tickets-triage', '/tickets?view=triage'],
+	['tickets-grouped', '/tickets?group=status'],
+	['tickets-kanban', '/tickets?board=b-desk&layout=board'],
+	['tickets-filtered', '/tickets?priority=1%2C2&created_from=-7d'],
 	['ticket', '/tickets/t-1'],
 	['ticket-alert', '/tickets/t-2'],
 	['client-tickets', '/clients/c-acme?tab=tickets'],
@@ -178,6 +181,7 @@ const phone: [string, string][] = [
 	['security-hunt', '/security?tab=hunt'],
 	['agent-security-realtime', '/agents/a-6?tab=security'],
 	['tickets', '/tickets'],
+	['tickets-kanban', '/tickets?board=b-desk&layout=board'],
 	['ticket', '/tickets/t-1'],
 	['policies', '/policies'],
 	['policy-set', '/policies/sets/ps-acme-win'],
@@ -623,6 +627,26 @@ for (const theme of ['light', 'dark'] as const) {
 			await expect(dialog.getByRole('checkbox', { name: 'Needs approval' })).toBeVisible();
 			await settle(page);
 			await expect(page).toHaveScreenshot(`${theme}-ticket-types.png`);
+			await axe(page);
+		});
+		test('ticket list peek', async ({ page }) => {
+			await mockApi(page);
+			await page.goto('/tickets');
+			await settle(page);
+			await page.getByRole('row').filter({ hasText: 'Printer on the second floor' }).locator('td').last().click();
+			await expect(page.getByRole('region', { name: 'Ticket preview' }).getByRole('heading', { name: 'Printer on the second floor prints blank pages' })).toBeVisible();
+			await settle(page);
+			await expect(page).toHaveScreenshot(`${theme}-tickets-peek.png`);
+			await axe(page);
+		});
+		test('ticket list filter editor', async ({ page }) => {
+			await mockApi(page);
+			await page.goto('/tickets?priority=1%2C2');
+			await settle(page);
+			await page.getByRole('button', { name: /^Priority: / }).click();
+			await expect(page.getByRole('checkbox', { name: 'P1 · Critical' })).toBeChecked();
+			await settle(page);
+			await expect(page).toHaveScreenshot(`${theme}-tickets-filter.png`);
 			await axe(page);
 		});
 		test('ticket resolution composer', async ({ page }) => {
