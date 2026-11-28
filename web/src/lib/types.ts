@@ -399,6 +399,8 @@ export interface BusinessCalendar { id: string; name: string; timezone: string; 
 export interface KbArticle {
 	id: string; title: string; category: string; public: boolean; client_id: string | null; client_name: string | null; body?: string | null;
 	excerpt: string; updated_by_name: string | null; created_at: string; updated_at: string;
+	/** Tickets it was linked or pasted into, and times clients opened it from the portal's suggestions (T5; older servers: absent). */
+	uses?: number; suggested?: number;
 }
 export interface DeskSettings { portal_board_id: string | null; portal_welcome: string; csat_enabled: boolean; tray_board_id?: string | null }
 

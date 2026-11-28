@@ -293,3 +293,59 @@ export interface DuplicateTicket {
 	id: string; number: number; subject: string; status_name: string; status_category: StatusCategory; contact_name: string | null;
 	created_at: string; same_contact: boolean; score: number;
 }
+
+// T5
+/** A question on a request form. */
+export type RequestQuestionKind = 'text' | 'long' | 'number' | 'date' | 'select' | 'checkbox' | 'file';
+export interface RequestQuestion {
+	id: string; position: number; label: string; help: string; kind: RequestQuestionKind; options: string[]; required: boolean;
+	/** The ticket custom field the answer goes into; null: appended to the description. */
+	field_id: string | null; field_label: string | null;
+}
+/** A card in the portal's request catalog, with its form. */
+export interface RequestForm {
+	id: string; name: string; description: string; icon: string;
+	type_id: string | null; type_name: string | null; category_id: string | null; category_name: string | null;
+	board_id: string | null; board_name: string | null; template_id: string | null; template_name: string | null;
+	/** Empty: every client. */
+	client_ids: string[]; position: number; enabled: boolean; questions: RequestQuestion[];
+	/** Requests made with it. */
+	used: number; updated_at: string;
+}
+
+/** An article suggested on a ticket. */
+export interface KbSuggestion { id: string; title: string; category: string; public: boolean; excerpt: string; uses: number; used_here: boolean }
+
+export interface DeskAgeing { under_1d: number; '1_3d': number; '3_7d': number; '7_30d': number; over_30d: number }
+export interface Attainment { met: number; total: number; pct: number | null }
+/** `/tickets/dashboard`: the open queue now, and the last days. */
+export interface DeskDashboard {
+	generated_at: string; today: string;
+	open: number; unassigned: number; breaching: number; due_today: number; waiting_client: number;
+	ageing: DeskAgeing;
+	by_status: { name: string; category: StatusCategory; count: number }[];
+	by_board: { id: string; name: string; open: number; unassigned: number; breaching: number }[];
+	technicians: { id: string; name: string; open: number; due_today: number; breaching: number }[];
+	waiting: { id: string; number: number; subject: string; client_name: string | null; since: string }[];
+	daily: { day: string; opened: number; resolved: number }[];
+	sla: { respond: Attainment; resolve: Attainment };
+	csat: { good: number; bad: number; pct: number | null };
+}
+
+export interface Percentiles { p50: number | null; p75: number | null; p90: number | null }
+export interface TicketBreakdownRow { name: string; opened: number; resolved: number; reopened: number; median_resolution_mins: number | null }
+/** `/reports/tickets`: ticket analysis. */
+export interface TicketAnalysis {
+	from: string; to: string; opened: number; resolved: number;
+	reopen: { reopened: number; resolved: number; pct: number | null };
+	fcr: { count: number; eligible: number; pct: number | null };
+	first_response_mins: Percentiles; resolution_mins: Percentiles;
+	by_category: TicketBreakdownRow[]; by_type: TicketBreakdownRow[];
+	ageing: ({ name: string; open: number } & DeskAgeing)[];
+	technicians: {
+		name: string; opened: number; resolved: number; open_now: number; median_first_response_mins: number | null; median_resolution_mins: number | null;
+		fcr: number; fcr_eligible: number; reopened: number; sla_met: number; sla_total: number; csat_good: number; csat_bad: number; minutes_logged: number;
+	}[];
+	top_contacts: { name: string; client_name: string; tickets: number; open_now: number }[];
+	top_devices: { hostname: string; client_name: string; tickets: number }[];
+}

@@ -5,7 +5,8 @@
 		service_desk: 'Service desk',
 		utilisation: 'Utilisation',
 		profitability: 'Profitability',
-		qbr: 'Business review'
+		qbr: 'Business review',
+		tickets: 'Ticket analysis'
 	};
 	export const rangeLabels: Record<ScheduleRange, string> = {
 		last_week: 'Last week (Monday–Sunday)',
@@ -191,9 +192,9 @@
 			<Field label="Report" id="rs-report">
 				<Select id="rs-report" class="w-full" bind:value={d.report} options={reportOptions} />
 			</Field>
-			{#if perClient}
-				<Field label="Client" id="rs-client" hint={d.report === 'service_desk' ? 'Empty: every client you can see.' : undefined}>
-					<Combobox id="rs-client" bind:value={d.client} clearable={d.report === 'service_desk'} items={clients.list.map((c) => ({ value: c.id, label: c.name }))} placeholder={d.report === 'qbr' ? 'Choose a client…' : 'Every client'} />
+			{#if perClient || d.report === 'tickets'}
+				<Field label="Client" id="rs-client" hint={d.report === 'service_desk' || d.report === 'tickets' ? 'Empty: every client you can see.' : undefined}>
+					<Combobox id="rs-client" bind:value={d.client} clearable={d.report === 'service_desk' || d.report === 'tickets'} items={clients.list.map((c) => ({ value: c.id, label: c.name }))} placeholder={d.report === 'qbr' ? 'Choose a client…' : 'Every client'} />
 				</Field>
 			{/if}
 		</div>

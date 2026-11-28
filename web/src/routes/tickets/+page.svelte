@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { beforeNavigate, goto } from '$app/navigation';
 	import { page } from '$app/state';
-	import { ChevronDown, ChevronRight, Download, LifeBuoy, List, Plus, Repeat, Search, UserCheck } from '@lucide/svelte';
+	import { ChevronDown, ChevronRight, Download, Gauge, LifeBuoy, List, Plus, Repeat, Search, UserCheck } from '@lucide/svelte';
 	import { untrack } from 'svelte';
 	import { api } from '#lib/api.js';
 	import { num, plural } from '#lib/format.js';
@@ -9,7 +9,7 @@
 	import { inBatches, paged } from '#lib/paged.svelte.js';
 	import { prefs, setPref } from '#lib/prefs.svelte.js';
 	import { resource } from '#lib/resource.svelte.js';
-	import { clientId, currentClient } from '#lib/scope.svelte.js';
+	import { clientId, currentClient, withClient } from '#lib/scope.svelte.js';
 	import { allowedStatuses } from '#lib/servicedesk/rules.js';
 	import { categories, priorities, ticketMeta, ticketNumber } from '#lib/servicedesk/tickets.svelte.js';
 	import type { SavedViewDefault, TicketGroup, TicketSavedView, TicketViewCounts } from '#lib/servicedesk/types.js';
@@ -277,7 +277,7 @@
 	description={scoped ? `${scoped.name}'s tickets.` : 'Requests from clients by email and the dashboard, and tickets opened by alert policies.'}
 	menu={can('technician') ? [{ label: 'Export the list as CSV', icon: Download, onSelect: () => attempt(() => exportCsv({ query: qs({ ...params, sort: sort.key, dir: sort.dir }) })) }] : undefined}
 >
-	{#snippet actions()}{#if can('technician')}<Button variant="secondary" icon={Repeat} href="/tickets/recurring">Recurring</Button><Button variant="primary" icon={Plus} onclick={() => (creating = true)}>New ticket</Button>{/if}{/snippet}
+	{#snippet actions()}{#if can('technician')}<span class="hidden sm:contents"><Button variant="secondary" icon={Gauge} href={withClient('/tickets/dashboard')}>Dashboard</Button></span><Button variant="secondary" icon={Repeat} href="/tickets/recurring">Recurring</Button><Button variant="primary" icon={Plus} onclick={() => (creating = true)}>New ticket</Button>{/if}{/snippet}
 </PageHeader>
 
 {#snippet groupHeader(value: string)}

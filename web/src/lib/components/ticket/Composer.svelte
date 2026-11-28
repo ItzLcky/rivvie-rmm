@@ -6,7 +6,7 @@
 	import { api } from '#lib/api.js';
 	import { cx, oversized, plural } from '#lib/format.js';
 	import { askCascade } from '#lib/servicedesk/core.svelte.js';
-	import { clearDraft, composerBus, loadDraft, saveDraft, type ComposeMode } from '#lib/servicedesk/comms.svelte.js';
+	import { articleLink, clearDraft, composerBus, loadDraft, saveDraft, type ComposeMode } from '#lib/servicedesk/comms.svelte.js';
 	import { imageMarkdown, renderTicketMd } from '#lib/servicedesk/markdown.js';
 	import { allowedStatuses } from '#lib/servicedesk/rules.js';
 	import { DONE, isImage, ticketMeta } from '#lib/servicedesk/tickets.svelte.js';
@@ -102,6 +102,12 @@
 		untrack(() => {
 			if (composerBus.mode) mode = composerBus.mode;
 			composerBus.mode = null;
+			if (composerBus.insert) {
+				const text = composerBus.insert;
+				composerBus.insert = '';
+				const at = area && document.activeElement === area ? undefined : body.length;
+				insertAt(at === undefined || !body.trim() ? text : `${body.endsWith('\n') ? '' : '\n\n'}${text}`, at, at);
+			}
 			tick().then(() => {
 				area?.focus();
 				area?.scrollIntoView({ block: 'center', behavior: 'smooth' });
@@ -194,14 +200,16 @@
 				.filter((x) => x.name.toLowerCase().includes(q))
 				.slice(0, 6)
 				.map((x) => ({ id: `c-${x.id}`, label: x.name, hint: 'Canned response', pick: () => insertCanned(x.id, from, caret) }));
-			let kb: Suggestion[] = [];
-			if (q.length >= 2) {
-				const list = await api.get<KbArticle[]>(`/kb?q=${encodeURIComponent(query)}`).catch(() => [] as KbArticle[]);
-				kb = list
-					.filter((a) => a.public)
-					.slice(0, 5)
-					.map((a) => ({ id: `kb-${a.id}`, label: a.title, hint: 'Article link', pick: () => insertAt(`[${a.title.replace(/[[\]]/g, '')}](/portal/kb/${a.id})`, from, caret) }));
-			}
+			// Articles: those matching what's typed, else the ones suggested for this ticket (T5). A
+			// public one can go in as a link; any one as its text.
+			const list: { id: string; title: string; public: boolean }[] =
+				q.length >= 2
+					? await api.get<KbArticle[]>(`/kb?q=${encodeURIComponent(query)}`).catch(() => [] as KbArticle[])
+					: await kbSuggested();
+			const kb: Suggestion[] = list.slice(0, 4).flatMap((a) => [
+				...(a.public ? [{ id: `kb-${a.id}`, label: a.title, hint: 'Article link', pick: () => insertArticle(a, 'link', from, caret) }] : []),
+				{ id: `kbt-${a.id}`, label: a.title, hint: 'Article text', pick: () => insertArticle(a, 'content', from, caret) }
+			]);
 			items = [...c, ...kb];
 		} else if (q.length >= 1) {
 			const p = await api.get<Page<Ticket>>(`/tickets?view=all&limit=6&q=${encodeURIComponent(query)}`).catch(() => null);
@@ -211,6 +219,30 @@
 		}
 		if (seq !== suggestSeq) return;
 		suggest = items.length ? { kind, query, from, items, active: 0 } : null;
+	}
+
+	// --- knowledge base articles (T5) ---------------------------------------------------------------
+	let suggestedFor = '';
+	let suggested: Promise<{ id: string; title: string; public: boolean }[]> = Promise.resolve([]);
+	function kbSuggested() {
+		if (suggestedFor !== t.id) {
+			suggestedFor = t.id;
+			suggested = api.get<{ id: string; title: string; public: boolean }[]>(`/tickets/${t.id}/kb-suggestions`).catch(() => []);
+		}
+		return suggested;
+	}
+	async function insertArticle(a: { id: string; title: string }, kind: 'link' | 'content', from: number, to: number) {
+		if (kind === 'link') insertAt(articleLink(a), from, to);
+		else {
+			try {
+				const full = await api.get<KbArticle>(`/kb/${a.id}`);
+				insertAt(full.body ?? '', from, to);
+			} catch (err) {
+				toast.error(err);
+				return;
+			}
+		}
+		api.post(`/tickets/${t.id}/kb-uses`, { article_id: a.id, kind }).catch(() => {});
 	}
 
 	function pickTech(x: Technician, from: number, to: number) {

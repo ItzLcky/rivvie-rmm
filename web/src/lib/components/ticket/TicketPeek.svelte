@@ -4,6 +4,7 @@
 	import { ago, cx, datetime } from '#lib/format.js';
 	import { onLive } from '#lib/live.svelte.js';
 	import { resource } from '#lib/resource.svelte.js';
+	import { renderTicketMd } from '#lib/servicedesk/markdown.js';
 	import { ticketNumber } from '#lib/servicedesk/tickets.svelte.js';
 	import { can } from '#lib/session.svelte.js';
 	import { attempt } from '#lib/toast.svelte.js';
@@ -15,6 +16,8 @@
 	import PriorityBadge from './PriorityBadge.svelte';
 	import SlaBadge from './SlaBadge.svelte';
 	import TicketStatus from './TicketStatus.svelte';
+	import '#lib/docs/doc.css';
+	import '#lib/servicedesk/ticket-md.css';
 
 	/**
 	 * A ticket beside the list: its properties, latest messages and a quick reply or note,
@@ -93,7 +96,11 @@
 							<span class="text-fg truncate font-medium">{e.author_name}</span>
 							<span class="shrink-0">{e.kind === 'note' ? 'Note · ' : e.kind === 'resolution' ? 'Resolution · ' : ''}<span title={datetime(e.created_at)}>{ago(e.created_at)}</span></span>
 						</div>
-						<p class="line-clamp-6 text-sm whitespace-pre-wrap">{e.body}</p>
+						{#if e.data?.format === 'md'}
+							<div class="doc-prose ticket-md line-clamp-6 text-sm break-words">{@html renderTicketMd(e.body, { ticketId: id })}</div>
+						{:else}
+							<p class="line-clamp-6 text-sm whitespace-pre-wrap">{e.body}</p>
+						{/if}
 					</li>
 				{:else}
 					<li class="text-muted px-4 py-6 text-center text-sm">No messages yet.</li>

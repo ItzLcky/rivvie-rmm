@@ -23,6 +23,7 @@
 	import CascadePrompt from '#lib/components/ticket/CascadePrompt.svelte';
 	import Composer from '#lib/components/ticket/Composer.svelte';
 	import ContextPanel from '#lib/components/ticket/ContextPanel.svelte';
+	import KnowledgePanel from '#lib/components/ticket/KnowledgePanel.svelte';
 	import DocsPanel from '#lib/components/ticket/DocsPanel.svelte';
 	import MergeModal from '#lib/components/ticket/MergeModal.svelte';
 	import PinnedSummary from '#lib/components/ticket/PinnedSummary.svelte';
@@ -134,7 +135,8 @@
 			{ value: 'details', label: 'Details', hidden: width !== 'narrow' },
 			{ value: 'client', label: t?.client_id ? 'Client' : 'Requester', hidden: width === 'wide' },
 			{ value: 'tasks', label: 'Tasks', hidden: !tech || !t?.client_id },
-			{ value: 'time', label: 'Time & charges', hidden: !tech },
+			// Short labels, so the strip fits beside both side columns at 1440px.
+			{ value: 'time', label: 'Time', title: 'Time and charges', hidden: !tech },
 			{ value: 'related', label: 'Related', count: t ? t.children.length + t.links.length + (t.parent_id ? 1 : 0) || undefined : undefined },
 			// When it has a chain, its type needs one, or someone asked for one from the header.
 			{ value: 'approvals', label: 'Approvals', hidden: !tech || !(t && (t.approval_state !== 'none' || requested === 'approvals' || meta?.types.find((x) => x.id === t.type_id)?.requires_approval)) },
@@ -219,6 +221,7 @@
 					<ContextPanel {t} ctx={ctx.data ?? null} {tech} onchange={reload} />
 					<AgentsPanel {t} {tech} {clientAgents} onchange={reload} />
 					<DocsPanel {t} {tech} {clientDocs} onchange={reload} />
+					<KnowledgePanel {t} {tech} />
 				</aside>
 			{/if}
 

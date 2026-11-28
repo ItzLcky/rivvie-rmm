@@ -167,13 +167,13 @@
 {#if board.error && !board.data}
 	<div class="card"><ErrorState error={board.error} onretry={() => board.reload()} /></div>
 {:else}
-	<div bind:this={root} class="flex snap-x gap-3 overflow-x-auto pb-2" role="region" aria-label="Board {board.data?.board.name ?? ''}" aria-busy={board.busy || undefined}>
+	<div bind:this={root} class="relative flex snap-x gap-3 overflow-x-auto pb-2" role="region" aria-label="Board {board.data?.board.name ?? ''}" aria-busy={board.busy || undefined}>
 		{#if board.loading}
 			{#each Array(4) as _, i (i)}<div class="card w-72 shrink-0 space-y-2 p-3"><Skeleton class="h-4 w-1/2" /><Skeleton class="h-16 w-full" /><Skeleton class="h-16 w-full" /></div>{/each}
 		{/if}
 		{#each columns as c, ci (c.status.id)}
 			<section
-				class={cx('bg-sunken border-border flex max-h-[calc(100dvh-14rem)] w-[85vw] max-w-80 shrink-0 snap-start flex-col rounded-lg border sm:w-72', dropAt?.col === c.status.id && 'outline-accent outline-2')}
+				class={cx('bg-sunken border-border flex max-h-[calc(100dvh-14rem)] w-[85%] max-w-80 shrink-0 snap-start flex-col rounded-lg border sm:w-72', dropAt?.col === c.status.id && 'outline-accent outline-2')}
 				aria-label="{c.status.name}, {c.total} tickets"
 				ondragover={(e) => over(e, c.status.id, e.currentTarget)}
 				ondragleave={(e) => e.currentTarget === e.target && (dropAt = null)}
