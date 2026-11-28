@@ -148,8 +148,9 @@ pub struct TicketRow {
     /// `[{id, name, color}]`.
     tags: Value,
     has_attachments: bool,
-    /// The ticket's custom field values, by field id.
-    custom_fields: Value,
+    /// The ticket's custom field values, by field id. (The detail's `custom_fields` lists them
+    /// with their definitions.)
+    field_values: Value,
     /// The list's markers (selected by the list, kanban and export only): the client wrote since
     /// the owner last looked; who wrote the last public message (`client` or `us`), and when.
     #[sqlx(default)]
@@ -198,7 +199,7 @@ const COLS: &str = "t.id, t.number, t.subject, t.client_id, c.name AS client_nam
      coalesce((SELECT jsonb_agg(jsonb_build_object('id', tg.id, 'name', tg.name, 'color', tg.color) ORDER BY lower(tg.name))
                  FROM ticket_tags tt JOIN tags tg ON tg.id = tt.tag_id WHERE tt.ticket_id = t.id), '[]') AS tags,
      EXISTS (SELECT 1 FROM ticket_attachments ta WHERE ta.ticket_id = t.id) AS has_attachments,
-     coalesce((SELECT jsonb_object_agg(v.field_id, v.value) FROM custom_field_values v WHERE v.ticket_id = t.id), '{}') AS custom_fields";
+     coalesce((SELECT jsonb_object_agg(v.field_id, v.value) FROM custom_field_values v WHERE v.ticket_id = t.id), '{}') AS field_values";
 const FROM: &str = "FROM tickets t JOIN boards b ON b.id = t.board_id JOIN board_statuses bs ON bs.id = t.status_id
      LEFT JOIN clients c ON c.id = t.client_id LEFT JOIN sites si ON si.id = t.site_id LEFT JOIN contacts co ON co.id = t.contact_id
      LEFT JOIN ticket_types ty ON ty.id = t.type_id LEFT JOIN users ua ON ua.id = t.assignee_id

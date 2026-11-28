@@ -112,7 +112,7 @@
 	const lt = (t: Ticket) => t as ListTicket;
 	const hm = (mins: number) => (mins >= 60 ? `${Math.floor(mins / 60)}h${mins % 60 ? ` ${mins % 60}m` : ''}` : `${mins}m`);
 	const fieldValue = (t: Ticket, f: CustomField) => {
-		const v = lt(t).custom_fields?.[f.id];
+		const v = lt(t).field_values?.[f.id];
 		return v === undefined || v === null ? '' : typeof v === 'boolean' ? (v ? 'Yes' : 'No') : String(v);
 	};
 	const statusesOf = (t: Ticket) => edit?.meta.boards.find((b) => b.id === t.board_id)?.statuses ?? [];

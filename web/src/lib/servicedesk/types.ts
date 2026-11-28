@@ -121,8 +121,8 @@ export type LastReplyBy = 'client' | 'us';
 export interface TicketListFields {
 	tags: TicketTag[];
 	has_attachments: boolean;
-	/** Custom field values by field id. */
-	custom_fields: Record<string, unknown>;
+	/** Custom field values by field id. (The detail's `custom_fields` lists them with their definitions.) */
+	field_values: Record<string, unknown>;
 	/** The client wrote since the owner last looked. List, kanban and export only. */
 	unread?: boolean;
 	last_reply_by?: LastReplyBy | null;
@@ -260,6 +260,7 @@ export interface TicketWorkspace {
 	alert_notes: Pick<ClientAlertNote, 'id' | 'body' | 'severity'>[];
 	contact: TicketContactCard | null;
 	client: TicketClientCard | null;
+	/** From the ticket row, as in the list. */
 	tags: TicketTag[];
 	/** The statuses the ticket may move to (board transitions, T3). Absent or null: any. */
 	allowed_status_ids?: string[] | null;

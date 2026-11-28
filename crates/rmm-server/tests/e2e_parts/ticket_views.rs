@@ -122,7 +122,7 @@ async fn ticket_views(url: &str, admin: &Api, db: &sqlx::PgPool, a_id: &str, b_i
     assert_eq!(view_ids(&list(format!("{board_q}&cf={field}&cfv=north")).await), vec![t3.clone()], "text: a substring, any case");
     assert_eq!(list(format!("{board_q}&cf={field}&cfv=south")).await["total"], 0);
     let row = list(format!("{board_q}&cf={field}")).await["items"][0].clone();
-    assert_eq!(row["custom_fields"][field.to_string()], "North-7", "{row}");
+    assert_eq!(row["field_values"][field.to_string()], "North-7", "{row}");
     sqlx::query("DELETE FROM custom_fields WHERE id = $1").bind(field).execute(db).await.unwrap();
 
     // --- unread: a client message after the owner's last look --------------------------------------------

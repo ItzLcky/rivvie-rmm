@@ -236,22 +236,7 @@ pub async fn pin_event(State(st): State<Arc<AppState>>, u: User, Path((id, event
     }
     tx.commit().await?;
     tickets::announce(&st, id).await;
-    Ok(Json(json!({ "pinned": b.pinned })))
-}
-
-// ---------------------------------------------------------------------------
-// Tags
-// ---------------------------------------------------------------------------
-
-/// The ticket's tags: `[{id, name, color}]`.
-pub(crate) async fn tags_of(db: &mut PgConnection, id: Uuid) -> sqlx::Result<Value> {
-    sqlx::query_scalar(
-        "SELECT coalesce(jsonb_agg(jsonb_build_object('id', g.id, 'name', g.name, 'color', g.color) ORDER BY lower(g.name)), '[]')
-           FROM ticket_tags tt JOIN tags g ON g.id = tt.tag_id WHERE tt.ticket_id = $1",
-    )
-    .bind(id)
-    .fetch_one(&mut *db)
-    .await
+    Ok(Json(json!({ "ok": true, "pinned": b.pinned })))
 }
 
 // ---------------------------------------------------------------------------

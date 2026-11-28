@@ -1,4 +1,4 @@
-//! Replies, notes and attachments; editing and pinning entries; mail to third parties; and the
+//! Replies, notes and attachments; editing entries; mail to third parties; and the
 //! triage actions on a sender (block them, or file them under a client).
 
 use std::sync::Arc;
@@ -218,7 +218,7 @@ pub async fn add_event(State(st): State<Arc<AppState>>, u: User, Path(id): Path<
 }
 
 // ---------------------------------------------------------------------------
-// Editing, pinning
+// Editing (pinning is in workspace.rs)
 // ---------------------------------------------------------------------------
 
 /// How long you can still correct your own note.
@@ -272,28 +272,6 @@ pub async fn edit_event(State(st): State<Arc<AppState>>, u: User, Path((id, eid)
     }
     tx.commit().await?;
     notify_mentions(&st, id, &added, &u, body, data["format"] == "md").await;
-    tickets::announce(&st, id).await;
-    Ok(Json(json!({ "ok": true })))
-}
-
-#[derive(Deserialize)]
-pub struct PinEvent {
-    pinned: bool,
-}
-
-/// `PUT /tickets/{id}/events/{eid}/pin`: pins an entry to the top of the conversation (or unpins it).
-pub async fn pin_event(State(st): State<Arc<AppState>>, u: User, Path((id, eid)): Path<(Uuid, i64)>, Json(b): Json<PinEvent>) -> ApiResult<Json<Value>> {
-    u.require(Role::Technician)?;
-    visible(&st, &u, id).await?;
-    let sql = if b.pinned {
-        "UPDATE ticket_events SET data = data || jsonb_build_object('pinned', true, 'pinned_by', $3::text) WHERE id = $2 AND ticket_id = $1"
-    } else {
-        "UPDATE ticket_events SET data = data - 'pinned' - 'pinned_by' WHERE id = $2 AND ticket_id = $1 AND $3::text IS NOT NULL"
-    };
-    let n = sqlx::query(sql).bind(id).bind(eid).bind(&u.name).execute(&st.db).await?.rows_affected();
-    if n == 0 {
-        return Err(ApiError::NotFound("event"));
-    }
     tickets::announce(&st, id).await;
     Ok(Json(json!({ "ok": true })))
 }

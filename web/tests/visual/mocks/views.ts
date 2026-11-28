@@ -11,7 +11,7 @@ type Board = { id: string; name: string; statuses: { id: string; name: string; c
 
 /** The list's extra fields: tags, unread and who wrote last, attachments. */
 export function viewsTicket(id: string): Record<string, unknown> {
-	const base = { tags: [], has_attachments: false, custom_fields: {}, unread: false, last_reply_by: null, last_reply_at: null };
+	const base = { tags: [], has_attachments: false, field_values: {}, unread: false, last_reply_by: null, last_reply_at: null };
 	if (id === 't-1') return { ...base, has_attachments: true, last_reply_by: 'client', last_reply_at: ago(45), tags: [{ id: 'tag-vip', name: 'VIP', color: 'amber' }] };
 	if (id === 't-4') return { ...base, unread: true, last_reply_by: 'client', last_reply_at: ago(80) };
 	if (id === 't-3') return { ...base, last_reply_by: 'us', last_reply_at: ago(60 * 3) };

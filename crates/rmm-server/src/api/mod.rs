@@ -381,9 +381,8 @@ pub fn router(attachment_max: u64) -> Router<Arc<AppState>> {
         .route("/tickets/{id}/read", post(tickets::read))
         .route("/saved-views/order", put(views::reorder))
         .route("/saved-views/default", get(views::get_default).put(views::set_default))
-        // Ticket comms (T1): editing and pinning entries, mail to third parties, triage senders, email settings.
+        // Ticket comms (T1): editing entries, mail to third parties, triage senders, email settings.
         .route("/tickets/{id}/events/{eid}", axum::routing::patch(tickets::edit_event))
-        .route("/tickets/{id}/events/{eid}/pin", put(tickets::pin_event))
         .route("/tickets/{id}/forward", post(tickets::forward))
         .route("/tickets/{id}/block-sender", post(tickets::block_sender))
         .route("/tickets/{id}/file-sender", post(tickets::file_sender))
