@@ -126,8 +126,27 @@ pub async fn move_card(State(st): State<Arc<AppState>>, u: User, Path(id): Path<
     if status != cur.status_id {
         notify = apply(&st, &u, &mut tx, &cur, &Patch { status_id: Some(status), ..Default::default() }).await?;
     }
-    let above = neighbour(&mut tx, b.above, id, status, cur.board_id).await?;
-    let below = neighbour(&mut tx, b.below, id, status, cur.board_id).await?;
+    let mut above = neighbour(&mut tx, b.above, id, status, cur.board_id).await?;
+    let mut below = neighbour(&mut tx, b.below, id, status, cur.board_id).await?;
+    // No room between them (never-moved cards changed in one transaction share a key): give the
+    // column explicit ranks in its current order, then look again.
+    if let (Some(a), Some(z)) = (above, below)
+        && (z - a).abs() < 1e-6
+    {
+        sqlx::query(AssertSqlSafe(format!(
+            "UPDATE tickets u SET board_rank = r.n * {STEP}
+               FROM (SELECT t.id, row_number() OVER (ORDER BY {RANK}, t.id) AS n FROM tickets t
+                      WHERE t.board_id = $1 AND t.status_id = $2 AND t.merged_into IS NULL AND t.id <> $3) r
+              WHERE u.id = r.id"
+        )))
+        .bind(cur.board_id)
+        .bind(status)
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+        above = neighbour(&mut tx, b.above, id, status, cur.board_id).await?;
+        below = neighbour(&mut tx, b.below, id, status, cur.board_id).await?;
+    }
     sqlx::query("UPDATE tickets SET board_rank = $2 WHERE id = $1").bind(id).bind(rank_between(above, below)).execute(&mut *tx).await?;
     tx.commit().await?;
     after_change(&st, &u, id, notify).await;

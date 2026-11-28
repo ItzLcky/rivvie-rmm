@@ -239,8 +239,9 @@ pub(super) struct Grouping {
 
 pub(super) fn group_of(name: &str) -> Option<Grouping> {
     Some(match name {
+        // By name: boards that share a status name share its group.
         "status" => Grouping {
-            key: "t.status_id::text",
+            key: "lower(bs.name)",
             label: "bs.name",
             order: "array_position(ARRAY['new','open','waiting_client','waiting_vendor','resolved','closed'], bs.category) * 1000 + bs.position",
         },

@@ -5,6 +5,7 @@
 import type { Page, Route } from '@playwright/test';
 import { readFileSync } from 'node:fs';
 import { coreDetail, coreMeta, coreRoute, coreTicket } from './mocks/core.js';
+import { viewsRoute, viewsTicket } from './mocks/views.js';
 
 export const NOW = new Date('2026-06-15T14:30:00Z');
 const ago = (mins: number) => new Date(NOW.getTime() - mins * 60_000).toISOString();
@@ -553,7 +554,7 @@ function ticket(i: number, subject: string, clientId: string | null, cat: string
 		contact_email: null, board_id: board.id, board_name: board.name, status_id: st.id, status_name: st.name, status_category: cat, type_id: null, type_name: null,
 		priority: prio, impact: null, urgency: null, source: 'email', assignee_id: null, assignee_name: null, requester_name: '', requester_email: '',
 		created_at: ago(60 * 5 * i), updated_at: ago(17 * i), first_response_at: null, resolved_at: null, closed_at: null, merged_into: null, merged_into_number: null,
-		alert_policy_id: null, alert_reopens: 0, agent_count: 0, ...coreTicket(`t-${i}`), ...extra
+		alert_policy_id: null, alert_reopens: 0, agent_count: 0, ...coreTicket(`t-${i}`), ...viewsTicket(`t-${i}`), ...extra
 	};
 }
 const tickets: T[] = [
@@ -1736,6 +1737,7 @@ export async function mockApi(p: Page, opts: { signedIn?: boolean; ssoRequired?:
 		if (route.request().method() !== 'GET') return json({ ok: true });
 		let m: RegExpMatchArray | null;
 		if (coreRoute(path) !== undefined) return json(coreRoute(path));
+		if (viewsRoute(path, q, { list: ticketList, boards }) !== undefined) return json(viewsRoute(path, q, { list: ticketList, boards }));
 		if (path === '/settings/public') return json({ company_name: 'Northwind IT', ...(opts.branded ? { branding } : {}) });
 		if ((m = path.match(/^\/(?:portal\/|settings\/|clients\/[^/]+\/)?branding\/(logo_light|logo_dark|icon)$/)) && brandImages[m[1]]) {
 			return route.fulfill({ status: 200, contentType: 'image/png', body: brandImages[m[1]] });

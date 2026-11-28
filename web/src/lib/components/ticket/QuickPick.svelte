@@ -34,7 +34,7 @@
 	<div bind:this={list} class="flex flex-col gap-0.5" onkeydown={onkeydown}>
 		{#each options as o, i (o.value)}
 			<button class={cx('hover:bg-hover focus-visible:bg-hover flex h-9 items-center gap-3 rounded-md px-2 text-left outline-none', o.value === current && 'text-accent font-medium')} onclick={() => onpick(o.value)}>
-				<span class="text-subtle w-4 text-xs tabular">{i < 9 ? i + 1 : ''}</span>{o.label}{#if o.value === current}<span class="text-muted ml-auto text-xs">current</span>{/if}
+				<span class="text-muted w-4 text-xs tabular">{i < 9 ? i + 1 : ''}</span>{o.label}{#if o.value === current}<span class="text-muted ml-auto text-xs">current</span>{/if}
 			</button>
 		{/each}
 	</div>

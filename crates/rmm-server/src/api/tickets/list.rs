@@ -84,7 +84,7 @@ pub async fn groups(State(st): State<Arc<AppState>>, u: User, Query(q): Query<Li
     all.group_value = None;
     let w = build(&st, &u, &all).await?;
     let sql = format!(
-        "SELECT {key} AS value, {label} AS label, count(*) AS count {filters} GROUP BY 1, 2 ORDER BY min({order}), lower({label}) LIMIT 200",
+        "SELECT {key} AS value, min({label}) AS label, count(*) AS count {filters} GROUP BY 1 ORDER BY min({order}), lower(min({label})) LIMIT 200",
         key = g.key,
         label = g.label,
         order = g.order,

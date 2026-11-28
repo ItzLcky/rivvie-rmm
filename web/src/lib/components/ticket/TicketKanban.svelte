@@ -207,19 +207,19 @@
 									<span class="min-w-0 flex-1 truncate">{t.client_name ?? 'Triage'}</span>
 									{#if t.assignee_name}
 										<span class="bg-accent-soft text-accent-ink inline-flex size-6 shrink-0 items-center justify-center rounded-full text-[10px] font-semibold" title={t.assignee_name}><span aria-hidden="true">{initials(t.assignee_name)}</span><span class="sr-only">Owner {t.assignee_name}</span></span>
-									{:else}<span class="text-subtle">Unassigned</span>{/if}
+									{:else}<span>Unassigned</span>{/if}
 								</div>
 							</article>
 						</li>
 					{/each}
 					{#if dropAt?.col === c.status.id && dropAt.index >= c.items.filter((x) => x.id !== dragging?.id).length}<li class="bg-accent h-0.5 rounded" aria-hidden="true"></li>{/if}
-					{#if !c.items.length}<li class="text-subtle py-3 text-center text-xs">{editable ? 'Drop a ticket here' : 'Nothing here'}</li>{/if}
+					{#if !c.items.length}<li class="text-muted py-3 text-center text-xs">{editable ? 'Drop a ticket here' : 'Nothing here'}</li>{/if}
 				</ol>
 				{#if c.next}<div class="border-border border-t p-1.5"><Button size="sm" variant="ghost" class="w-full" onclick={() => more(c)}>Show more</Button></div>{/if}
 			</section>
 		{/each}
 	</div>
-	<p class="text-subtle mt-1 text-xs">Drag cards between columns, or use the arrow keys and press <kbd class="kbd">m</kbd> to move one.</p>
+	<p class="text-muted mt-1 text-xs">Drag cards between columns, or use the arrow keys and press <kbd class="kbd">m</kbd> to move one.</p>
 {/if}
 
 {#if moving}

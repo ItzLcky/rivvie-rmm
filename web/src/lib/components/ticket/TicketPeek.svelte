@@ -72,7 +72,8 @@
 		<IconButton icon={ExternalLink} label="Open the ticket" href="/tickets/{id}" size="sm" />
 		<IconButton icon={X} label="Close the preview" size="sm" onclick={onclose} />
 	</header>
-	<div class="min-h-0 flex-1 overflow-y-auto">
+	<!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+	<div class="min-h-0 flex-1 overflow-y-auto" tabindex="0" role="region" aria-label="Details and latest messages">
 		{#if t.data}
 			{@const d = t.data}
 			<dl class="border-border grid grid-cols-[auto_1fr] gap-x-4 gap-y-1.5 border-b px-4 py-3 text-sm">
@@ -110,7 +111,7 @@
 			<Segmented label="Reply or note" value={kind} onchange={(v) => (kind = v)} options={[{ value: 'reply', label: 'Reply' }, { value: 'note', label: 'Internal note' }]} />
 			<textarea bind:value={body} bind:this={box} rows="3" class="control w-full" aria-label={kind === 'reply' ? 'Reply to the client' : 'Internal note'} placeholder={kind === 'reply' ? (t.data.reply_to ? `Emailed to ${t.data.reply_to}` : 'Shown in the portal') : 'Only the team sees this'}></textarea>
 			<div class="flex items-center justify-end gap-2">
-				<span class="text-subtle mr-auto text-xs">Ctrl+Enter sends</span>
+				<span class="text-muted mr-auto text-xs">Ctrl+Enter sends</span>
 				<Button size="sm" variant="primary" type="submit" loading={sending} disabled={!body.trim()}>{kind === 'reply' ? 'Send reply' : 'Add note'}</Button>
 			</div>
 		</form>

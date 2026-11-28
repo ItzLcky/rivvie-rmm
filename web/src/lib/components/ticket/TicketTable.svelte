@@ -184,14 +184,14 @@
 {#snippet priorityCell(t: Ticket)}
 	{#if edit}
 		<Menu label="Priority of {ticketNumber(t.number)}" align="start" items={priorities.map((p) => ({ label: p.label, hint: p.value === t.priority ? 'current' : undefined, onSelect: () => edit.change(t, { priority: p.value }) }))}>
-			{#snippet trigger(props)}<button {...props} class="hover:bg-hover -mx-1 inline-flex items-center gap-0.5 rounded px-1" aria-label="Priority {t.priority}, change"><PriorityBadge priority={t.priority} /><ChevronDown class="text-subtle size-3" /></button>{/snippet}
+			{#snippet trigger(props)}<button {...props} class="hover:bg-hover -mx-1 inline-flex items-center gap-0.5 rounded px-1"><PriorityBadge priority={t.priority} /><span class="sr-only">, change</span><ChevronDown class="text-subtle size-3" /></button>{/snippet}
 		</Menu>
 	{:else}<PriorityBadge priority={t.priority} />{/if}
 {/snippet}
 {#snippet statusCell(t: Ticket)}
 	{#if edit && !t.merged_into}
 		<Menu label="Status of {ticketNumber(t.number)}" align="start" items={statusesOf(t).map((s) => ({ label: s.name, hint: s.id === t.status_id ? 'current' : undefined, onSelect: () => edit.change(t, { status_id: s.id }) }))}>
-			{#snippet trigger(props)}<button {...props} class="hover:bg-hover -mx-1 inline-flex items-center gap-0.5 rounded px-1" aria-label="Status {t.status_name}, change"><TicketStatus name={t.status_name} category={t.status_category} /><ChevronDown class="text-subtle size-3" /></button>{/snippet}
+			{#snippet trigger(props)}<button {...props} class="hover:bg-hover -mx-1 inline-flex items-center gap-0.5 rounded px-1"><TicketStatus name={t.status_name} category={t.status_category} /><span class="sr-only">, change</span><ChevronDown class="text-subtle size-3" /></button>{/snippet}
 		</Menu>
 	{:else}<TicketStatus name={t.status_name} category={t.status_category} />{/if}
 {/snippet}
@@ -211,7 +211,7 @@
 			align="start"
 			items={[{ label: 'Unassigned', onSelect: () => edit.change(t, { assignee_id: null }) }, ...owners(t).map((u) => ({ label: u.name, hint: u.id === t.assignee_id ? 'current' : undefined, onSelect: () => edit.change(t, { assignee_id: u.id }) }))]}
 		>
-			{#snippet trigger(props)}<button {...props} class="hover:bg-hover -mx-1 inline-flex items-center gap-0.5 rounded px-1 whitespace-nowrap" aria-label="Owner {t.assignee_name ?? 'none'}, change">{#if t.assignee_name}{t.assignee_name}{:else}<span class="text-muted">Unassigned</span>{/if}<ChevronDown class="text-subtle size-3" /></button>{/snippet}
+			{#snippet trigger(props)}<button {...props} class="hover:bg-hover -mx-1 inline-flex items-center gap-0.5 rounded px-1 whitespace-nowrap">{#if t.assignee_name}{t.assignee_name}{:else}<span class="text-muted">Unassigned</span>{/if}<span class="sr-only">, change owner</span><ChevronDown class="text-subtle size-3" /></button>{/snippet}
 		</Menu>
 	{:else if t.assignee_name}{t.assignee_name}{:else}<span class="text-muted">Unassigned</span>{/if}
 {/snippet}

@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
-	import { ChevronDown, ChevronRight, Download, Kanban, LifeBuoy, List, Plus, Search, UserCheck } from '@lucide/svelte';
+	import { ChevronDown, ChevronRight, Download, LifeBuoy, List, Plus, Search, UserCheck } from '@lucide/svelte';
 	import { untrack } from 'svelte';
 	import { api } from '#lib/api.js';
 	import { num, plural } from '#lib/format.js';
@@ -292,8 +292,6 @@
 				{/if}
 				{#if oneBoard}
 					<Segmented label="Layout" value={layout} onchange={(v) => setParams({ layout: v === 'board' ? 'board' : null })} options={[{ value: 'list', label: 'List' }, { value: 'board', label: 'Board' }]} />
-				{:else}
-					<span class="text-subtle hidden text-xs xl:inline" title="Filter on one board for its kanban"><Kanban class="inline size-3.5" /> one board for kanban</span>
 				{/if}
 				{#if layout === 'list'}<TicketColumns table="tickets" columns={[...ticketColumns, ...ticketFields.map((f) => ({ id: `cf_${f.id}`, label: f.label }))]} defaultHidden={ticketDefaultHidden} />{/if}
 			</div>
@@ -345,7 +343,7 @@
 					{/if}
 				{/snippet}
 			</TicketTable>
-			{#if layout === 'list'}<p class="text-subtle mt-2 hidden text-xs sm:block"><List class="inline size-3.5" /> Click a row or press Space to preview it; <kbd class="kbd">?</kbd> lists the keys.</p>{/if}
+			{#if layout === 'list'}<p class="text-muted mt-2 hidden text-xs sm:block"><List class="inline size-3.5" /> Click a row or press Space to preview it; <kbd class="kbd">?</kbd> lists the keys.</p>{/if}
 		{/if}
 	</div>
 
