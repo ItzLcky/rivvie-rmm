@@ -180,6 +180,10 @@ export interface ChecklistItem {
 	done_by: string | null;
 	done_by_name: string | null;
 	done_at: string | null;
+	/** Who does it and by when (T4; older servers: absent). */
+	assignee_id?: string | null;
+	assignee_name?: string | null;
+	due_at?: string | null;
 }
 
 export interface Checklist {

@@ -48,10 +48,10 @@
 						{#if a.reboot_pending}<Badge tone="warning">Restart pending</Badge>{/if}
 					</div>
 					{#if m && a.online}
-						<div class="grid grid-cols-3 gap-2 text-xs">
-							<div><div class="text-muted">CPU</div><UsageBar value={m.cpu_percent} /></div>
-							<div><div class="text-muted">Memory</div><UsageBar value={pct(m.mem_used, m.mem_total)} /></div>
-							<div><div class="text-muted">Disk</div><UsageBar value={a.disk_max_pct} /></div>
+						<div class="grid grid-cols-[auto_1fr] items-center gap-x-3 gap-y-1 text-xs">
+							<span class="text-muted">CPU</span><UsageBar value={m.cpu_percent} />
+							<span class="text-muted">Memory</span><UsageBar value={pct(m.mem_used, m.mem_total)} />
+							<span class="text-muted">Disk</span><UsageBar value={a.disk_max_pct} />
 						</div>
 					{/if}
 					{#if a.alerts.length}
