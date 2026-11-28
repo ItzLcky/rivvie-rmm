@@ -63,6 +63,8 @@
 //! transitions, approvals, recurring tickets, waiting-on-client reminders; after enrollment).
 //! `RMM_E2E_ONLY=ticket_views` runs only the ticket list section (filters, grouping, kanban,
 //! unread, tags, bulk, export, saved views; after enrollment).
+//! `RMM_E2E_ONLY=ticket_comms` runs only the conversation and email section (Markdown and HTML
+//! mail, templates, status notifications, mentions, vendors, blocked senders; after enrollment).
 //! `RMM_E2E_ONLY=tray` runs only the tray app section (the headless `rmm-agent tray` over a1's
 //! real Unix socket).
 //!
@@ -667,6 +669,11 @@ async fn run(server: &mut Server, db: &sqlx::PgPool, dir: &Path) -> Result<(), S
     }
     if std::env::var("RMM_E2E_ONLY").as_deref() == Ok("ticket_views") {
         ticket_views(&url, &admin, db, a_id, b_id).await;
+        a1.kill();
+        return Ok(());
+    }
+    if std::env::var("RMM_E2E_ONLY").as_deref() == Ok("ticket_comms") {
+        ticket_comms(&url, &admin, db, a_id).await;
         a1.kill();
         return Ok(());
     }
@@ -1308,6 +1315,7 @@ async fn run(server: &mut Server, db: &sqlx::PgPool, dir: &Path) -> Result<(), S
     ticketing_core(&url, &admin, db, a_id, b_id).await;
     ticket_rules(&url, &admin, db, a_id).await;
     ticket_views(&url, &admin, db, a_id, b_id).await;
+    ticket_comms(&url, &admin, db, a_id).await;
     if all {
         security(&admin, dir, &id1, &id3).await;
         sensor(&url, &admin, db, dir, &id1, a_id, b_id).await;
@@ -9494,3 +9502,4 @@ include!("e2e_parts/tray.rs");
 include!("e2e_parts/ticketing_core.rs");
 include!("e2e_parts/ticket_rules.rs");
 include!("e2e_parts/ticket_views.rs");
+include!("e2e_parts/ticket_comms.rs");

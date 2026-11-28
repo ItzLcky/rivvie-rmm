@@ -15,6 +15,8 @@ mod diskenc;
 mod api;
 mod auth;
 mod email;
+mod email_templates;
+mod markdown;
 mod error;
 mod events;
 mod fields;

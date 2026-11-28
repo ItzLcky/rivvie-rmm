@@ -48,6 +48,9 @@ lettre = { version = "0.11", default-features = false, features = ["tokio1-rustl
 croner = "4"
 chrono-tz = "0.10"
 regex-lite = "0.1"
+# Ticket Markdown to sanitised HTML for email (docs/design/ticketing-revamp.md, T1).
+pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
+ammonia = "4"
 serde_urlencoded = "0.7"
 mail-parser = "1"
 async-imap = { version = "0.12", default-features = false, features = ["runtime-tokio"] }

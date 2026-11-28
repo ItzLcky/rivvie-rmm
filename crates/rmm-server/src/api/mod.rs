@@ -20,6 +20,7 @@ mod auth;
 mod clients;
 mod desk;
 mod docs;
+mod email_settings;
 mod downloads;
 mod fields;
 mod identity;
@@ -380,6 +381,22 @@ pub fn router(attachment_max: u64) -> Router<Arc<AppState>> {
         .route("/tickets/{id}/read", post(tickets::read))
         .route("/saved-views/order", put(views::reorder))
         .route("/saved-views/default", get(views::get_default).put(views::set_default))
+        // Ticket comms (T1): editing and pinning entries, mail to third parties, triage senders, email settings.
+        .route("/tickets/{id}/events/{eid}", axum::routing::patch(tickets::edit_event))
+        .route("/tickets/{id}/events/{eid}/pin", put(tickets::pin_event))
+        .route("/tickets/{id}/forward", post(tickets::forward))
+        .route("/tickets/{id}/block-sender", post(tickets::block_sender))
+        .route("/tickets/{id}/file-sender", post(tickets::file_sender))
+        .route("/settings/email", get(email_settings::get))
+        .route("/settings/email/options", put(email_settings::put_options))
+        .route("/settings/email/templates/{event}", put(email_settings::put_template).delete(email_settings::reset_template))
+        .route("/settings/email/preview", post(email_settings::preview))
+        .route("/settings/email/test", post(email_settings::send_test))
+        .route("/settings/email/status-notifications", get(email_settings::status_notifications))
+        .route("/settings/email/status-notifications/{status}", put(email_settings::put_status_notifications))
+        .route("/settings/email/blocked-senders", get(email_settings::list_blocked).post(email_settings::add_blocked))
+        .route("/settings/email/blocked-senders/{id}", delete(email_settings::remove_blocked))
+        .route("/account/signature", get(email_settings::get_signature).put(email_settings::put_signature))
         .route("/tickets/{id}/canned/{cid}", get(desk::render_canned))
         .route("/teams", get(desk::list_teams).post(desk::create_team))
         .route("/teams/{id}", axum::routing::put(desk::update_team).delete(desk::remove_team))

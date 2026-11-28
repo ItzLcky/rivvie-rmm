@@ -1,0 +1,35 @@
+/*
+ * Ticket entries rendered from Markdown (servicedesk/markdown.ts): the documents' prose style
+ * (docs/doc.css, `.doc-prose`) at the size and spacing of a conversation.
+ */
+.ticket-md {
+	font-size: 0.875rem;
+	line-height: 1.6;
+}
+.ticket-md :where(p, ul, ol, blockquote, pre, .doc-table, hr) {
+	margin: 0.5rem 0;
+}
+.ticket-md :where(h2, h3, h4, h5, h6) {
+	margin: 0.75rem 0 0.25rem;
+}
+.ticket-md hr {
+	margin: 0.75rem 0;
+}
+.ticket-md .ticket-md-img {
+	display: inline-block;
+}
+.ticket-md .ticket-md-img img {
+	max-height: 16rem;
+	border: 1px solid var(--border);
+}
+.ticket-md .mention {
+	color: var(--fg);
+	background: color-mix(in srgb, var(--accent) 16%, transparent);
+	box-shadow: inset 0 -1px 0 color-mix(in srgb, var(--accent) 60%, transparent);
+	border-radius: 4px;
+	padding: 0 0.2em;
+	font-weight: 500;
+}
+.ticket-md a.ticket-ref {
+	font-variant-numeric: tabular-nums;
+}

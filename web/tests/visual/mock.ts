@@ -7,6 +7,7 @@ import { readFileSync } from 'node:fs';
 import { coreDetail, coreMeta, coreRoute, coreTicket } from './mocks/core.js';
 import { rulesRoute } from './mocks/rules.js';
 import { viewsRoute, viewsTicket } from './mocks/views.js';
+import { commsRoute } from './mocks/comms.js';
 
 export const NOW = new Date('2026-06-15T14:30:00Z');
 const ago = (mins: number) => new Date(NOW.getTime() - mins * 60_000).toISOString();
@@ -1735,6 +1736,7 @@ export async function mockApi(p: Page, opts: { signedIn?: boolean; ssoRequired?:
 			return json({ results: [{ agent_id: path.split('/')[2], outcome: 'sent', sender_id: 'a-3' }], sent: 1, no_mac: 0, no_sender: 0, online: 0, outcome: 'sent' });
 		if (route.request().method() === 'POST' && /^\/identity\/users\/[^/]+\/reset-password$/.test(path))
 			return json(route.request().postDataJSON()?.delivery === 'show' ? { ok: true, delivered: 'shown', password: 'Kq7#vRm2xP9-tLw4' } : { ok: true, delivered: 'vault', item_id: 'v-1' });
+		{ const c = commsRoute(route.request().method(), path, (id) => ticketDetail(tickets.find((t) => t.id === id)!)); if (c !== undefined) return json(c); }
 		if (route.request().method() !== 'GET') return json({ ok: true });
 		let m: RegExpMatchArray | null;
 		if (coreRoute(path) !== undefined) return json(coreRoute(path));
