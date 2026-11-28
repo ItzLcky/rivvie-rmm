@@ -79,10 +79,10 @@
 			<dl class="border-border grid grid-cols-[auto_1fr] gap-x-4 gap-y-1.5 border-b px-4 py-3 text-sm">
 				<dt class="text-muted">Status</dt><dd><TicketStatus name={d.status_name} category={d.status_category} /></dd>
 				<dt class="text-muted">Priority</dt><dd><PriorityBadge priority={d.priority} /></dd>
-				<dt class="text-muted">Owner</dt><dd>{d.assignee_name ?? 'Unassigned'}{#if d.resources.length}<span class="text-muted"> + {d.resources.map((r) => r.name).join(', ')}</span>{/if}</dd>
+				<dt class="text-muted">Owner</dt><dd>{d.assignee_name ?? 'Unassigned'}{#if d.resources.length}<span class="text-muted">{` + ${d.resources.map((r) => r.name).join(', ')}`}</span>{/if}</dd>
 				<dt class="text-muted">Client</dt><dd>{d.client_name ?? 'Triage'}</dd>
 				<dt class="text-muted">Contact</dt><dd class="truncate">{d.contact_name ?? (d.requester_name || d.requester_email || '–')}</dd>
-				<dt class="text-muted">Board</dt><dd>{d.board_name}{#if d.category_name}<span class="text-muted"> · {d.category_name}</span>{/if}</dd>
+				<dt class="text-muted">Board</dt><dd>{d.board_name}{#if d.category_name}<span class="text-muted">{` · ${d.category_name}`}</span>{/if}</dd>
 				{#if d.sla_policy_id}<dt class="text-muted">SLA</dt><dd><SlaBadge ticket={d} /></dd>{/if}
 				{#if d.due_at}<dt class="text-muted">Due</dt><dd title={datetime(d.due_at)}>{ago(d.due_at)}</dd>{/if}
 			</dl>
