@@ -688,8 +688,9 @@ fn with_footer(body: &str, footer: Option<&str>) -> String {
 /// The thread so far, for In-Reply-To and References: the last message, and up to 20 ids.
 async fn thread_of(db: &sqlx::PgPool, ticket_id: Uuid) -> sqlx::Result<(Option<String>, Vec<String>)> {
     let mut ids: Vec<String> = sqlx::query_scalar(
-        "SELECT message_id FROM (SELECT message_id, created_at FROM email_messages WHERE ticket_id = $1
-                                   ORDER BY created_at DESC LIMIT 20) t ORDER BY created_at",
+        "SELECT message_id FROM (SELECT message_id, created_at FROM email_messages
+                                  WHERE ticket_id = $1 AND purpose IS DISTINCT FROM 'forward'
+                                  ORDER BY created_at DESC LIMIT 20) t ORDER BY created_at",
     )
     .bind(ticket_id)
     .fetch_all(db)
@@ -857,7 +858,8 @@ pub async fn queue_staff_template(
     let r = crate::email_templates::compose(st, t, crate::email_templates::Reader::Staff, vars, &frame);
     let id = enqueue(
         st,
-        Outgoing { ticket_id: Some(ticket_id), to: vec![email], subject: r.subject, body: r.text, html: Some(r.html), logo: r.logo, purpose, ..Default::default() },
+        // Not part of the client thread: no ticket_id, so replies never answer it.
+        Outgoing { to: vec![email], subject: r.subject, body: r.text, html: Some(r.html), logo: r.logo, purpose, ..Default::default() },
     )
     .await?;
     Ok(Some(id))
