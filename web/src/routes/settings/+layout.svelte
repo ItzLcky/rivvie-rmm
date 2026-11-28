@@ -25,7 +25,9 @@
 					...(allowed('billing.read') ? [{ value: '/settings/billing', label: 'Billing' }] : [])
 				]
 	);
-	const ok = $derived(!limited || limited.some((t) => t.value === page.url.pathname));
+	// Service desk has pages of its own (rules, pools, transitions) under its path.
+	const section = $derived(page.url.pathname.startsWith('/settings/service-desk/') ? '/settings/service-desk' : page.url.pathname);
+	const ok = $derived(!limited || limited.some((t) => t.value === section));
 	$effect(() => {
 		if (session.user && !ok) goto(limited?.[0]?.value ?? '/');
 	});
@@ -35,7 +37,7 @@
 <Tabs
 	label="Settings sections"
 	class="mb-5"
-	value={page.url.pathname}
+	value={section}
 	onchange={(v) => goto(v)}
 	items={limited ?? [
 		{ value: '/settings', label: 'General' },

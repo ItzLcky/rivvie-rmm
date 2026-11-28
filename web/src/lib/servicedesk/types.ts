@@ -60,3 +60,55 @@ export interface TypeOptions {
 }
 
 export interface TicketTag { id: string; name: string; color: string }
+
+// T3: workflow and automation (rules, pools, transitions, recurring tickets, approvals).
+
+export type RuleTrigger = 'created' | 'updated' | 'client_replied' | 'staff_replied' | 'email_received' | 'time' | 'approval_decided';
+export type RuleTimeKind = 'in_status' | 'no_staff_reply' | 'no_client_reply' | 'due_in' | 'sla_percent' | 'unassigned';
+
+export interface RuleCondition { field: string; op: string; value?: unknown; name?: string }
+export interface RuleGroup { match: 'all' | 'any'; items: (RuleCondition | RuleGroup)[] }
+export interface RuleTimeConfig { kind: RuleTimeKind; minutes?: number; percent?: number; business?: boolean; calendar_id?: string | null }
+
+/** One action; `type` picks the fields that apply. */
+export interface RuleAction {
+	type: string;
+	board_id?: string; status_id?: string; type_id?: string | null; category_id?: string | null; priority?: number; step?: number;
+	user_id?: string | null; team_id?: string | null; hours?: number; business?: boolean; tag_ids?: string[]; name?: string; value?: unknown;
+	pool_id?: string; user_ids?: string[]; body?: string; to?: string; address?: string; subject?: string; channel_id?: string; message?: string;
+	policy_id?: string; template_id?: string; subscription_id?: string;
+}
+
+export interface TicketRule {
+	id: string; name: string; description: string; enabled: boolean; position: number; trigger: RuleTrigger;
+	trigger_config: { fields?: string[] } & Partial<RuleTimeConfig>; conditions: RuleGroup; actions: RuleAction[]; stop: boolean;
+	board_ids: string[]; created_by_name: string | null; created_at: string; updated_at: string; runs: number; failures: number; last_run_at: string | null;
+}
+
+export interface RuleRun { id: number; ticket_id: string | null; ticket_number: number | null; trigger: string; at: string; ok: boolean; did: string[]; error: string | null }
+
+export interface AssignmentPool {
+	id: string; name: string; team_id: string | null; team_name: string | null; method: 'round_robin' | 'least_open' | 'on_call';
+	schedule_id: string | null; skip_away: boolean; max_open: number | null; board_ids: string[]; last_user_id: string | null;
+	members: { id: string; name: string; open: number; away_until: string | null }[];
+}
+
+/** `/tickets/meta`'s `workflow`: a board missing from `transitions` allows any move. */
+export interface TicketWorkflow { transitions: Record<string, Record<string, string[]>>; approval_holds: string[] }
+
+export interface TicketSchedule {
+	id: string; name: string; enabled: boolean; template_id: string | null; template_name: string | null; subject: string; body: string;
+	client_id: string; client_name: string; site_id: string | null; contact_id: string | null; contact_name: string | null;
+	board_id: string | null; board_name: string | null; type_id: string | null; category_id: string | null; priority: Priority | null;
+	assignee_id: string | null; assignee_name: string | null; pool_id: string | null; pool_name: string | null; team_id: string | null;
+	cron: string; timezone: string; lead_minutes: number; next_run_at: string | null; last_run_at: string | null;
+	last_ticket_id: string | null; last_ticket_number: number | null; from_ticket_id: string | null; created_by_name: string | null; updated_at: string;
+}
+
+export type ApprovalState = 'pending' | 'approved' | 'rejected' | 'cancelled';
+export interface TicketApproval {
+	id: string; step: number; approver_kind: 'user' | 'contact' | 'primary_contact'; user_id: string | null; contact_id: string | null;
+	approver_name: string; approver_email: string; state: ApprovalState; comment: string; requested_by_name: string | null;
+	requested_at: string; asked_at: string | null; decided_at: string | null; decided_by_name: string;
+}
+export interface TicketApprovals { state: 'none' | 'pending' | 'approved' | 'rejected'; waiting: boolean; approvals: TicketApproval[] }

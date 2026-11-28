@@ -24,6 +24,7 @@
 	import Templates from './Templates.svelte';
 	import PortalSettings from './PortalSettings.svelte';
 	import Categories from './Categories.svelte';
+	import ServiceDeskNav from './ServiceDeskNav.svelte';
 
 	const channels = resource(() => api.get<{ id: string; name: string; kind: string }[]>('/notification-channels'));
 	const boards = resource(() => api.get<Board[]>('/boards'));
@@ -222,6 +223,7 @@
 	}
 </script>
 
+<ServiceDeskNav />
 <div class="max-w-4xl space-y-5">
 	<section class="card" aria-labelledby="boards-h">
 		<header class="border-border flex items-center justify-between gap-3 border-b px-5 py-3">

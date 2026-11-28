@@ -1,10 +1,11 @@
 <script lang="ts">
 	import { goto } from '$app/navigation';
-	import { Keyboard, LogOut, Menu as MenuIcon, Monitor, Moon, Search, Sun, UserRound } from '@lucide/svelte';
+	import { Keyboard, LogOut, Menu as MenuIcon, Monitor, Moon, Plane, Search, Sun, UserRound } from '@lucide/svelte';
 	import { api } from '#lib/api.js';
 	import { disconnectLive, live } from '#lib/live.svelte.js';
 	import { prefs, setPref } from '#lib/prefs.svelte.js';
-	import { session } from '#lib/session.svelte.js';
+	import { can, session } from '#lib/session.svelte.js';
+	import { away, loadAway, toggleAway } from '#lib/servicedesk/away.svelte.js';
 	import { cx } from '#lib/format.js';
 	import IconButton from '#lib/ui/IconButton.svelte';
 	import Kbd from '#lib/ui/Kbd.svelte';
@@ -34,6 +35,10 @@
 		await goto('/login');
 	}
 	const theme = $derived(prefs.theme ?? 'system');
+	// Assignment pools skip technicians marked away (T3).
+	$effect(() => {
+		if (session.user && can('technician') && !away.loaded) loadAway();
+	});
 </script>
 
 <header class="border-border bg-raised sticky top-0 z-30 flex h-14 items-center gap-2 border-b px-2 sm:gap-3 sm:px-6 lg:px-8">
@@ -63,6 +68,7 @@
 			items={[
 				{ heading: `${session.user?.name ?? ''} (${session.user?.role ?? ''})` },
 				{ label: 'Account', icon: UserRound, href: '/account' },
+				...(can('technician') ? [{ label: away.until ? 'Back at work' : 'Away until tomorrow', icon: Plane, onSelect: toggleAway, hint: away.until ? 'away' : '' }] : []),
 				{ separator: true },
 				{ heading: 'Theme' },
 				{ label: 'System', icon: Monitor, onSelect: () => setPref('theme', 'system'), hint: theme === 'system' ? '✓' : '' },

@@ -40,7 +40,8 @@
 			page.url.pathname.startsWith('/dev/') ||
 			page.url.pathname === '/portal' ||
 			page.url.pathname.startsWith('/portal/') ||
-			page.url.pathname.startsWith('/feedback/')
+			page.url.pathname.startsWith('/feedback/') ||
+			page.url.pathname.startsWith('/approve/')
 	);
 
 	$effect(() => loadCompany());
