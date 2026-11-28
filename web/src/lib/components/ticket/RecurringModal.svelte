@@ -6,11 +6,11 @@
 	import { attempt } from '#lib/toast.svelte.js';
 	import type { AssignmentPool, Client, Ticket, TicketMeta, TicketSchedule } from '#lib/types.js';
 	import Button from '#lib/ui/Button.svelte';
-	import Combobox from '#lib/ui/Combobox.svelte';
 	import Field from '#lib/ui/Field.svelte';
 	import Input from '#lib/ui/Input.svelte';
 	import Modal from '#lib/ui/Modal.svelte';
 	import Select from '#lib/ui/Select.svelte';
+	import Skeleton from '#lib/ui/Skeleton.svelte';
 	import Switch from '#lib/ui/Switch.svelte';
 	import Textarea from '#lib/ui/Textarea.svelte';
 
@@ -56,12 +56,13 @@
 
 	let meta = $state<TicketMeta | null>(null);
 	let clients = $state<Client[]>([]);
+	let clientsLoaded = $state(false);
 	let contacts = $state<{ id: string; name: string }[]>([]);
 	let templates = $state<{ id: string; name: string }[]>([]);
 	let pools = $state<AssignmentPool[]>([]);
 	$effect(() => {
 		ticketMeta().then((m) => (meta = m));
-		api.get<Client[]>('/clients').then((c) => (clients = c)).catch(() => {});
+		api.get<Client[]>('/clients').then((c) => (clients = c)).catch(() => {}).finally(() => (clientsLoaded = true));
 		api.get<{ id: string; name: string }[]>('/ticket-templates').then((t) => (templates = t)).catch(() => {});
 		api.get<AssignmentPool[]>('/assignment-pools').then((p) => (pools = p)).catch(() => {});
 	});
@@ -113,10 +114,11 @@
 		</div>
 		<div class="grid gap-4 sm:grid-cols-2">
 			<Field label="Client" id="rec-client" required>
-				<!-- Remounted once the clients arrive: the picker shows the chosen one's name from its first render. -->
-				{#key clients}
-					<Combobox id="rec-client" label="Client" items={clients.map((c) => ({ value: c.id, label: c.name }))} bind:value={d.client_id} />
-				{/key}
+				{#if clientsLoaded}
+					<Select id="rec-client" required bind:value={d.client_id} options={[{ value: '', label: 'Choose a client…', disabled: true }, ...clients.map((c) => ({ value: c.id, label: c.name }))]} />
+				{:else}
+					<Skeleton class="h-8 w-full" />
+				{/if}
 			</Field>
 			<Field label="Contact" id="rec-contact">
 				<Select id="rec-contact" bind:value={d.contact_id} options={[{ value: '', label: 'Nobody' }, ...contacts.map((c) => ({ value: c.id, label: c.name }))]} />
