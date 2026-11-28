@@ -18,6 +18,16 @@
 		from?: 'sm' | 'md' | 'lg' | 'xl';
 	}
 
+	/** A group of rows under a header row (the ticket list's grouping). */
+	export interface Section<T> {
+		key: string;
+		/** Given the section's key. */
+		header?: Snippet<[string]>;
+		rows: T[];
+		/** After the rows ("show more"), given the key. */
+		footer?: Snippet<[string]>;
+	}
+
 	// Only the newest mounted table answers j/k, so a table inside a tab wins over the page's.
 	const active: symbol[] = [];
 </script>
@@ -55,7 +65,12 @@
 		matching,
 		empty,
 		footer,
-		scroll = true
+		scroll = true,
+		chrome = true,
+		cursor = $bindable(-1),
+		onrowclick,
+		onrowkey,
+		sections
 	}: {
 		/** Saves column choices under this name. */
 		id: string;
@@ -86,7 +101,18 @@
 		footer?: Snippet;
 		/** Scroll inside the card with a sticky header (long lists). */
 		scroll?: boolean;
+		/** Show the toolbar row (search, filters, the column menu). Off when the page has its own. */
+		chrome?: boolean;
+		/** The j/k row cursor (an index into the shown rows), for pages that act on it. */
+		cursor?: number;
+		/** Replaces the row click's navigation (a peek, say); links in the row still navigate. */
+		onrowclick?: (row: T, e: MouseEvent) => void;
+		/** Other keys on the cursor's row; return true when handled. */
+		onrowkey?: (e: KeyboardEvent, row: T) => boolean;
+		/** Grouped rows; `rows` is then ignored. */
+		sections?: Section<T>[];
 	} = $props();
+	const flat = $derived(sections ? sections.flatMap((s) => s.rows) : rows);
 
 	let filtersOpen = $state(false);
 	const selectable = $derived(selected !== undefined);
@@ -101,8 +127,8 @@
 		setPref('columns', { ...prefs.columns, [id]: [...next] });
 	}
 
-	const keys = $derived(rows.map(key));
-	const allOn = $derived(selectable && rows.length > 0 && keys.every((k) => selected!.has(k)));
+	const keys = $derived(flat.map(key));
+	const allOn = $derived(selectable && flat.length > 0 && keys.every((k) => selected!.has(k)));
 	const someOn = $derived(selectable && !allOn && keys.some((k) => selected!.has(k)));
 	function toggleAll() {
 		const s = new Set(selected);
@@ -132,7 +158,6 @@
 	}
 
 	// j/k row cursor, Enter to open, x to select.
-	let cursor = $state(-1);
 	let body = $state<HTMLTableSectionElement>();
 	const me = Symbol('table');
 	$effect(() => {
@@ -140,32 +165,37 @@
 		return () => active.splice(active.indexOf(me), 1);
 	});
 	$effect(() => {
-		void rows;
+		void flat;
 		cursor = -1;
 	});
+	const rowEl = (i: number) => body?.querySelector(`[data-row="${i}"]`);
 	function onkey(e: KeyboardEvent) {
 		if (active.at(-1) !== me || e.ctrlKey || e.metaKey || e.altKey) return;
 		const t = e.target as HTMLElement;
 		if (t.closest('input, textarea, select, [contenteditable], [role=dialog], [role=menu], [role=listbox]')) return;
 		if (document.querySelector('[role=dialog], [role=alertdialog]')) return;
 		if (e.key === 'j' || e.key === 'k') {
-			if (!rows.length) return;
+			if (!flat.length) return;
 			e.preventDefault();
-			cursor = Math.max(0, Math.min(rows.length - 1, cursor + (e.key === 'j' ? 1 : -1)));
-			body?.children[cursor]?.scrollIntoView({ block: 'nearest' });
-		} else if ((e.key === 'Enter' || e.key === 'o') && cursor >= 0 && rowHref && rows[cursor]) {
+			cursor = Math.max(0, Math.min(flat.length - 1, cursor + (e.key === 'j' ? 1 : -1)));
+			rowEl(cursor)?.scrollIntoView({ block: 'nearest' });
+		} else if ((e.key === 'Enter' || e.key === 'o') && cursor >= 0 && rowHref && flat[cursor]) {
 			e.preventDefault();
-			goto(rowHref(rows[cursor]));
-		} else if (e.key === 'x' && cursor >= 0 && selectable && rows[cursor]) {
+			goto(rowHref(flat[cursor]));
+		} else if (e.key === 'x' && cursor >= 0 && selectable && flat[cursor]) {
 			e.preventDefault();
-			toggleRow(key(rows[cursor]));
+			toggleRow(key(flat[cursor]));
+		} else if (cursor >= 0 && flat[cursor] && onrowkey?.(e, flat[cursor])) {
+			e.preventDefault();
 		}
 	}
 
 	/** Whole-row click opens the item, except on links, buttons and inputs inside it. */
 	function rowClick(e: MouseEvent, row: T) {
-		if (!rowHref || (e.target as HTMLElement).closest('a, button, input, label, [role=checkbox], [role=menuitem]')) return;
+		if ((!rowHref && !onrowclick) || (e.target as HTMLElement).closest('a, button, input, label, [role=checkbox], [role=menuitem]')) return;
 		if (window.getSelection()?.toString()) return; // selecting text, not clicking
+		if (onrowclick && !e.metaKey && !e.ctrlKey) return onrowclick(row, e);
+		if (!rowHref) return;
 		if (e.metaKey || e.ctrlKey) window.open(rowHref(row), '_blank');
 		else goto(rowHref(row));
 	}
@@ -174,7 +204,7 @@
 <svelte:window onkeydown={onkey} />
 
 <div class="card flex min-w-0 flex-col overflow-hidden">
-	{#if toolbar || filters || columns.some((c) => c.hideable !== false)}
+	{#if chrome && (toolbar || filters || columns.some((c) => c.hideable !== false))}
 		<div class="border-border flex flex-wrap items-center gap-2 border-b px-4 py-3">
 			<div class={cx('order-1 flex min-w-0 flex-1 flex-wrap items-center gap-2', filters && 'sm:flex-none')}>{@render toolbar?.()}</div>
 			{#if filters}
@@ -278,36 +308,50 @@
 						</tr>
 					{/each}
 				{:else}
-					{#each rows as row, i (key(row))}
-						{@const k = key(row)}
-						<tr
-							class={cx(
-								'group/row hover:bg-hover/60',
-								rowHref && 'cursor-pointer',
-								selectable && selected!.has(k) && 'bg-accent-soft/50',
-								cursor === i && 'bg-hover outline-accent outline-2 -outline-offset-2',
-								rowClass?.(row)
-							)}
-							onclick={(e) => rowClick(e, row)}
-						>
-							{#if selectable}
-								<td class="border-border border-b" style="padding: var(--row-y) 0 var(--row-y) var(--cell-x)">
-									<Checkbox checked={selected!.has(k)} label="Select row" onchange={() => toggleRow(k)} />
-								</td>
-							{/if}
-							{#each shown as c (c.id)}
-								<td class={cx('border-border border-b align-middle', c.align === 'right' && 'text-right tabular', c.from && from[c.from])} style="padding: var(--row-y) var(--cell-x)">
-									{@render c.cell(row)}
-								</td>
-							{/each}
-						</tr>
-					{:else}
+					{#each sections ?? [{ key: '', header: undefined, rows, footer: undefined } as Section<T>] as sec, si (sec.key)}
+						{@const offset = sections ? sections.slice(0, si).reduce((n, x) => n + x.rows.length, 0) : 0}
+						{#if sec.header}
+							<tr class="bg-sunken/60">
+								<td colspan={shown.length + (selectable ? 1 : 0)} class="border-border border-b" style="padding: var(--row-y) var(--cell-x)">{@render sec.header(sec.key)}</td>
+							</tr>
+						{/if}
+						{#each sec.rows as row, j (key(row))}
+							{@const i = offset + j}
+							{@const k = key(row)}
+							<tr
+								data-row={i}
+								class={cx(
+									'group/row hover:bg-hover/60',
+									(rowHref || onrowclick) && 'cursor-pointer',
+									selectable && selected!.has(k) && 'bg-accent-soft/50',
+									cursor === i && 'bg-hover outline-accent outline-2 -outline-offset-2',
+									rowClass?.(row)
+								)}
+								onclick={(e) => rowClick(e, row)}
+							>
+								{#if selectable}
+									<td class="border-border border-b" style="padding: var(--row-y) 0 var(--row-y) var(--cell-x)">
+										<Checkbox checked={selected!.has(k)} label="Select row" onchange={() => toggleRow(k)} />
+									</td>
+								{/if}
+								{#each shown as c (c.id)}
+									<td class={cx('border-border border-b align-middle', c.align === 'right' && 'text-right tabular', c.from && from[c.from])} style="padding: var(--row-y) var(--cell-x)">
+										{@render c.cell(row)}
+									</td>
+								{/each}
+							</tr>
+						{/each}
+						{#if sec.footer}
+							<tr><td colspan={shown.length + (selectable ? 1 : 0)} class="border-border border-b" style="padding: var(--row-y) var(--cell-x)">{@render sec.footer(sec.key)}</td></tr>
+						{/if}
+					{/each}
+					{#if !flat.length && !sections?.length}
 						<tr>
 							<td colspan={shown.length + (selectable ? 1 : 0)}>
 								{#if empty}{@render empty()}{:else}<p class="text-muted py-10 text-center">Nothing here.</p>{/if}
 							</td>
 						</tr>
-					{/each}
+					{/if}
 				{/if}
 			</tbody>
 		</table>

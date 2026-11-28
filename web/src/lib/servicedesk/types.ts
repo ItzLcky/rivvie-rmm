@@ -60,3 +60,48 @@ export interface TypeOptions {
 }
 
 export interface TicketTag { id: string; name: string; color: string }
+
+// T2: the ticket list as a workspace.
+
+/** Who wrote a ticket's last public message. */
+export type LastReplyBy = 'client' | 'us';
+
+/** What the list adds to each ticket row (`Ticket` has the rest). */
+export interface TicketListFields {
+	tags: TicketTag[];
+	has_attachments: boolean;
+	/** Custom field values by field id. */
+	custom_fields: Record<string, unknown>;
+	/** The client wrote since the owner last looked. List, kanban and export only. */
+	unread?: boolean;
+	last_reply_by?: LastReplyBy | null;
+	last_reply_at?: string | null;
+}
+
+/** `/tickets/summary`: each built-in view's count, and each board's open tickets. */
+export interface TicketViewCounts {
+	open: number; mine: number; unassigned: number; triage: number; waiting: number; team: number; breached: number;
+	snoozed?: number; following?: number; due_soon?: number; recent?: number;
+	boards?: Record<string, number>;
+}
+
+/** A group of the list (`/tickets/groups`). */
+export interface TicketGroup { value: string; label: string; count: number }
+
+export interface KanbanStatus {
+	id: string; name: string; category: import('#lib/types.js').StatusCategory; color: string; position: number;
+	require_resolution: boolean; require_time: boolean;
+}
+export interface KanbanColumn<T> {
+	status: KanbanStatus;
+	items: T[]; next: string | null; prev: string | null; total: number; total_exact: boolean;
+}
+export interface Kanban<T> { board: { id: string; name: string }; columns: KanbanColumn<T>[] }
+
+/** What a saved view adds for the ticket list. */
+export interface SavedViewOrder { column_order?: string[] | null; position?: number; is_default?: boolean }
+export interface SavedViewDefault { view?: TicketSavedView; builtin?: string }
+/** A row of the ticket list. */
+export type ListTicket = import('#lib/types.js').Ticket & Partial<TicketListFields>;
+/** A saved view of the ticket list. */
+export type TicketSavedView = import('#lib/types.js').SavedView & SavedViewOrder;
