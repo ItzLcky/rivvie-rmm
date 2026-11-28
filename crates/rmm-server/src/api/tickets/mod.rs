@@ -37,6 +37,10 @@ mod filters;
 mod kanban;
 mod reads;
 mod tags;
+// Ticket workspace (T4).
+mod alert_notes;
+mod presence;
+mod workspace;
 
 pub use bulk::*;
 pub use create::*;
@@ -58,6 +62,9 @@ pub use filters::*;
 pub use kanban::*;
 pub use reads::*;
 pub use tags::*;
+pub use alert_notes::*;
+pub use presence::*;
+pub use workspace::*;
 
 #[derive(Serialize, sqlx::FromRow)]
 pub struct TicketRow {

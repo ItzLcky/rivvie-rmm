@@ -97,6 +97,14 @@ pub enum Event {
         #[serde(skip)]
         client_id: Option<Uuid>,
     },
+    /// Who has a ticket open and who is replying (`api::tickets::presence`, in memory only).
+    TicketPresence {
+        id: Uuid,
+        #[serde(skip)]
+        client_id: Option<Uuid>,
+        /// `[{user_id, name, state, since}]`
+        viewers: serde_json::Value,
+    },
 }
 
 impl Event {
@@ -112,7 +120,7 @@ impl Event {
             | Event::Network { client_id, .. }
             | Event::Monitor { client_id, .. }
             | Event::Backups { client_id, .. } => Some(*client_id),
-            Event::Ticket { client_id, .. } => *client_id,
+            Event::Ticket { client_id, .. } | Event::TicketPresence { client_id, .. } => *client_id,
             Event::Jobs => None,
         }
     }
@@ -121,7 +129,7 @@ impl Event {
     pub fn visible_to(&self, u: &crate::auth::User) -> bool {
         match self {
             // Clientless tickets are triage: only for users who see everything.
-            Event::Ticket { client_id: None, .. } => u.scope().is_none(),
+            Event::Ticket { client_id: None, .. } | Event::TicketPresence { client_id: None, .. } => u.scope().is_none(),
             ev => ev.client_id().is_none_or(|c| u.can_see_client(c)),
         }
     }

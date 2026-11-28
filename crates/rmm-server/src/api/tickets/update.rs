@@ -368,11 +368,12 @@ pub(super) async fn apply(_st: &AppState, u: &User, db: &mut PgConnection, cur: 
     Ok(notify)
 }
 
-/// People are held to the status's requirements (a resolution, logged time).
+/// People are held to the status's requirements (a resolution, logged time) and, when
+/// resolving, the ticket's required custom fields.
 pub(super) async fn gate(db: &mut PgConnection, id: Uuid, status: Uuid) -> ApiResult<()> {
     match tickets::status_gate(db, id, status).await? {
         Some((field, msg)) => Err(ApiError::Field(field, msg.into())),
-        None => Ok(()),
+        None => crate::api::fields::resolve_gate(db, id, status).await,
     }
 }
 

@@ -1,4 +1,5 @@
-//! One ticket with its timeline, attachments, linked agents and pages.
+//! One ticket with its timeline, attachments, linked agents and pages, and what the ticket page
+//! shows around them (custom fields, links, alert notes, the contact and client cards).
 
 use std::sync::Arc;
 
@@ -97,6 +98,90 @@ pub struct TicketDetail {
     children: Value,
     /// The client's contracts, for the billing picker: `[{id, name}]`.
     contracts: Value,
+    #[serde(flatten)]
+    workspace: Workspace,
+}
+
+/// What the ticket page's workspace (T4) adds to the detail.
+#[derive(Serialize)]
+pub struct Workspace {
+    /// The internal summary shown above the conversation.
+    summary: String,
+    /// The custom fields that apply, with their values.
+    custom_fields: Vec<crate::api::fields::TicketFieldValue>,
+    /// Linked tickets: `[{id, number, subject, status_name, status_category, kind, outgoing, label}]`.
+    links: Value,
+    /// Tickets merged into this one: `[{id, number, subject, merged_at}]`.
+    merged: Value,
+    /// Alerts on its timeline: `[{id, title, severity, state, hostname, opened_at}]`.
+    alerts: Value,
+    /// The client's alert notes for tickets: `[{id, body, severity}]`.
+    alert_notes: Value,
+    /// The contact card: `{id, name, email, phone, job_title, vip, is_primary, portal_enabled, portal_last_login_at}`.
+    contact: Option<Value>,
+    /// The client card: `{id, name, billing_address, sla_policy_name}`.
+    client: Option<Value>,
+    /// Its tags: `[{id, name, color}]`.
+    tags: Value,
+}
+
+async fn workspace(st: &AppState, u: &User, t: &TicketRow) -> ApiResult<Workspace> {
+    let mut db = st.db.acquire().await?;
+    let summary: String = sqlx::query_scalar("SELECT summary FROM tickets WHERE id = $1").bind(t.id).fetch_one(&mut *db).await?;
+    let custom_fields = crate::api::fields::ticket_values(&mut db, t.id, t.board_id, t.type_id).await?;
+    let (links, merged, alerts): (Value, Value, Value) = sqlx::query_as(
+        "SELECT
+           coalesce((SELECT jsonb_agg(x ORDER BY x.number) FROM (
+               SELECT o.id, o.number, o.subject, s.name AS status_name, s.category AS status_category, l.kind, true AS outgoing
+                 FROM ticket_links l JOIN tickets o ON o.id = l.other_id JOIN board_statuses s ON s.id = o.status_id
+                WHERE l.ticket_id = $1 AND ($2::uuid[] IS NULL OR o.client_id = ANY($2))
+               UNION ALL
+               SELECT o.id, o.number, o.subject, s.name, s.category, l.kind, false
+                 FROM ticket_links l JOIN tickets o ON o.id = l.ticket_id JOIN board_statuses s ON s.id = o.status_id
+                WHERE l.other_id = $1 AND ($2::uuid[] IS NULL OR o.client_id = ANY($2))) x), '[]'),
+           coalesce((SELECT jsonb_agg(jsonb_build_object('id', m.id, 'number', m.number, 'subject', m.subject, 'merged_at', m.updated_at) ORDER BY m.number)
+                       FROM tickets m WHERE m.merged_into = $1), '[]'),
+           coalesce((SELECT jsonb_agg(jsonb_build_object('id', al.id, 'title', al.title, 'severity', al.severity, 'resolved', al.resolved_at IS NOT NULL,
+                                                         'hostname', ag.hostname, 'opened_at', al.opened_at) ORDER BY al.opened_at DESC)
+                       FROM alerts al LEFT JOIN agents ag ON ag.id = al.agent_id
+                      WHERE al.id IN (SELECT (e.data->>'alert_id')::uuid FROM ticket_events e
+                                       WHERE e.ticket_id = $1 AND e.kind = 'alert' AND e.data->>'alert_id' ~ '^[0-9a-f-]{36}$')), '[]')",
+    )
+    .bind(t.id)
+    .bind(u.scope())
+    .fetch_one(&mut *db)
+    .await?;
+    let links = match links {
+        Value::Array(list) => Value::Array(
+            list.into_iter()
+                .map(|mut l| {
+                    let label = super::link_label(l["kind"].as_str().unwrap_or(""), l["outgoing"].as_bool().unwrap_or(true));
+                    l["label"] = label.into();
+                    l
+                })
+                .collect(),
+        ),
+        v => v,
+    };
+    let alert_notes = super::alert_notes::for_tickets(&st.db, t.client_id).await?;
+    let contact: Option<Value> = sqlx::query_scalar(
+        "SELECT jsonb_build_object('id', id, 'name', name, 'email', email, 'phone', phone, 'job_title', job_title, 'vip', vip,
+                                  'is_primary', is_primary, 'portal_enabled', portal_enabled, 'portal_last_login_at', portal_last_login_at)
+           FROM contacts WHERE id = $1",
+    )
+    .bind(t.contact_id)
+    .fetch_optional(&mut *db)
+    .await?;
+    let client: Option<Value> = sqlx::query_scalar(
+        "SELECT jsonb_build_object('id', c.id, 'name', c.name, 'billing_address', c.billing_address,
+                                  'sla_policy_name', coalesce(p.name, (SELECT name FROM sla_policies WHERE is_default LIMIT 1)))
+           FROM clients c LEFT JOIN sla_policies p ON p.id = c.sla_policy_id WHERE c.id = $1",
+    )
+    .bind(t.client_id)
+    .fetch_optional(&mut *db)
+    .await?;
+    let tags = super::tags_of(&mut db, t.id).await?;
+    Ok(Workspace { summary, custom_fields, links, merged, alerts, alert_notes, contact, client, tags })
 }
 
 pub async fn get(State(st): State<Arc<AppState>>, u: User, Path(id): Path<Uuid>) -> ApiResult<Json<TicketDetail>> {
@@ -181,5 +266,6 @@ pub async fn get(State(st): State<Arc<AppState>>, u: User, Path(id): Path<Uuid>)
     .bind(ticket.contract_id)
     .fetch_one(&st.db)
     .await?;
-    Ok(Json(TicketDetail { ticket, events, attachments, agents, docs, statuses, reply_to, csat, followers, following, children, contracts }))
+    let workspace = workspace(&st, &u, &ticket).await?;
+    Ok(Json(TicketDetail { ticket, events, attachments, agents, docs, statuses, reply_to, csat, followers, following, children, contracts, workspace }))
 }

@@ -3,15 +3,15 @@
 use std::sync::Arc;
 
 use axum::Json;
-use axum::extract::State;
+use axum::extract::{Query, State};
 use chrono::{DateTime, Utc};
 use serde::Deserialize;
-use serde_json::json;
-use sqlx::PgConnection;
+use serde_json::{Map, Value, json};
+use sqlx::{AssertSqlSafe, PgConnection};
 use uuid::Uuid;
 
 use super::{
-    TicketRow, check_assignee, check_billing, check_category, check_client_links, check_contract, check_estimate, check_level, check_parent,
+    FROM, TicketRow, VISIBLE, check_assignee, check_billing, check_category, check_client_links, check_contract, check_estimate, check_level, check_parent,
     check_resources, check_text, clean_cc, clean_subject, fetch,
 };
 use crate::auth::{Role, User};
@@ -55,6 +55,13 @@ pub struct NewTicketIn {
     /// Technicians working it besides the assignee.
     #[serde(default)]
     resource_ids: Vec<Uuid>,
+    /// Custom field name → value. Fields required on create must be given.
+    #[serde(default)]
+    custom_fields: Map<String, Value>,
+    /// dashboard (default) or phone (a logged call).
+    source: Option<String>,
+    /// A ticket template whose checklist the ticket starts with (the type's, usually).
+    template_id: Option<Uuid>,
 }
 
 /// Priority of a new ticket: as given, else from impact × urgency, else the category's default,
@@ -95,6 +102,11 @@ pub async fn create(State(st): State<Arc<AppState>>, u: User, Json(b): Json<NewT
     if b.agent_ids.len() > 50 {
         return Err(ApiError::BadRequest("link at most 50 agents".into()));
     }
+    let source = match b.source.as_deref().unwrap_or("dashboard") {
+        "dashboard" => "dashboard",
+        "phone" => "phone",
+        _ => return Err(ApiError::BadRequest("source must be dashboard or phone".into())),
+    };
     let mut tx = st.db.begin().await?;
     if let Some(c) = b.client_id {
         let exists: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM clients WHERE id = $1)").bind(c).fetch_one(&mut *tx).await?;
@@ -166,7 +178,7 @@ pub async fn create(State(st): State<Arc<AppState>>, u: User, Json(b): Json<NewT
             subject,
             body: b.description.trim().to_string(),
             body_public: true,
-            source: "dashboard",
+            source,
             assignee_id: b.assignee_id,
             team_id: b.team_id.or(cat_team),
             created_by: Some(u.id),
@@ -190,6 +202,12 @@ pub async fn create(State(st): State<Arc<AppState>>, u: User, Json(b): Json<NewT
         sqlx::Error::RowNotFound => ApiError::BadRequest("the board has no status in the New category".into()),
         e => e.into(),
     })?;
+    // Ticket workspace (T4): custom fields (required ones checked), the template's checklist.
+    crate::api::fields::store_ticket_values(&mut tx, &u, created.id, board, b.type_id, &b.custom_fields).await?;
+    crate::api::fields::create_gate(&mut tx, created.id).await?;
+    if let Some(tpl) = b.template_id {
+        apply_checklist(&mut tx, created.id, tpl, b.client_id).await?;
+    }
     tx.commit().await?;
     crate::auth::audit(&st.db, Some(u.id), "ticket.create", Some(("ticket", created.id)), json!({ "number": created.number })).await;
     if let Some(a) = b.assignee_id.filter(|a| *a != u.id)
@@ -204,6 +222,69 @@ pub async fn create(State(st): State<Arc<AppState>>, u: User, Json(b): Json<NewT
     tickets::notify_created(&st, created.id).await;
     tickets::announce(&st, created.id).await;
     Ok(Json(fetch(&st, &u, created.id).await?))
+}
+
+/// Copies a ticket template's checklist onto a new ticket. The template must be shared or the
+/// ticket's client's.
+async fn apply_checklist(db: &mut PgConnection, ticket: Uuid, template: Uuid, client: Option<Uuid>) -> ApiResult<()> {
+    let row: Option<(Option<Uuid>, sqlx::types::Json<Vec<Value>>)> =
+        sqlx::query_as("SELECT client_id, checklist FROM ticket_templates WHERE id = $1").bind(template).fetch_optional(&mut *db).await?;
+    let Some((tclient, items)) = row else { return Err(ApiError::NotFound("ticket template")) };
+    if tclient.is_some() && tclient != client {
+        return Err(ApiError::BadRequest("that template is for another client".into()));
+    }
+    for (i, item) in items.0.iter().enumerate() {
+        let Some(text) = item["text"].as_str().filter(|t| !t.trim().is_empty()) else { continue };
+        sqlx::query("INSERT INTO ticket_checklist_items (id, ticket_id, position, text, action) VALUES ($1, $2, $3, $4, $5)")
+            .bind(Uuid::new_v4())
+            .bind(ticket)
+            .bind(i as i32)
+            .bind(text)
+            .bind(item["action"].as_str())
+            .execute(&mut *db)
+            .await?;
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Possible duplicates
+// ---------------------------------------------------------------------------
+
+#[derive(Deserialize)]
+pub struct DuplicatesQuery {
+    client_id: Option<Uuid>,
+    contact_id: Option<Uuid>,
+    subject: Option<String>,
+}
+
+/// `GET /tickets/duplicates`: open tickets from the last 7 days that the one being written may
+/// repeat: the same contact's, or the client's with a similar subject. At most five, the same
+/// contact's first.
+pub async fn duplicates(State(st): State<Arc<AppState>>, u: User, Query(q): Query<DuplicatesQuery>) -> ApiResult<Json<Value>> {
+    u.require(Role::Technician)?;
+    let subject = q.subject.as_deref().map(str::trim).filter(|s| s.chars().count() >= 4).map(|s| s.chars().take(300).collect::<String>());
+    if q.contact_id.is_none() && subject.is_none() {
+        return Ok(Json(json!([])));
+    }
+    let rows: Value = sqlx::query_scalar(AssertSqlSafe(format!(
+        "SELECT coalesce(jsonb_agg(x ORDER BY x.same_contact DESC, x.score DESC, x.created_at DESC), '[]') FROM (
+             SELECT t.id, t.number, t.subject, bs.name AS status_name, bs.category AS status_category, co.name AS contact_name,
+                    t.created_at, coalesce(t.contact_id = $3, false) AS same_contact,
+                    coalesce(similarity(lower(t.subject), lower($4)), 0) AS score
+               {FROM}
+              WHERE {VISIBLE} AND t.merged_into IS NULL AND bs.category NOT IN ('resolved', 'closed') AND t.created_at > now() - interval '7 days'
+                AND ($2::uuid IS NULL OR t.client_id = $2)
+                AND (coalesce(t.contact_id = $3, false) OR ($4::text IS NOT NULL AND similarity(lower(t.subject), lower($4)) >= 0.35))
+              ORDER BY same_contact DESC, score DESC LIMIT 5) x"
+    )))
+    .bind(u.scope())
+    .bind(q.client_id)
+    .bind(q.contact_id)
+    .bind(&subject)
+    .fetch_one(&st.db)
+    .await?;
+    Ok(Json(rows))
 }
 
 #[cfg(test)]

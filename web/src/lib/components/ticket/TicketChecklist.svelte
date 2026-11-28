@@ -2,7 +2,7 @@
 	import { ListChecks, Pencil, Play, Plus, ShieldAlert, Trash2, UserRound } from '@lucide/svelte';
 	import { api } from '#lib/api.js';
 	import { ago, datetime } from '#lib/format.js';
-	import { checklistActions, type Checklist, type ChecklistAction, type DirUser } from '#lib/identity.js';
+	import { checklistActions, type Checklist, type ChecklistAction, type DirUser, type TicketTemplate } from '#lib/identity.js';
 	import { resource } from '#lib/resource.svelte.js';
 	import { allowed } from '#lib/session.svelte.js';
 	import { attempt, toast } from '#lib/toast.svelte.js';
@@ -19,7 +19,13 @@
 	 * A ticket's checklist (from a template, or added here), the directory user it is about, and
 	 * the directory accounts of the ticket's contact.
 	 */
-	let { ticketId, clientId, contactId, locked = false }: { ticketId: string; clientId: string | null; contactId: string | null; locked?: boolean } = $props();
+	let {
+		ticketId,
+		clientId,
+		contactId,
+		locked = false,
+		techs = []
+	}: { ticketId: string; clientId: string | null; contactId: string | null; locked?: boolean; /** Owners an item can have; none hides the owner and due date. */ techs?: { id: string; name: string }[] } = $props();
 
 	const list = resource(() => api.get<Checklist>(`/tickets/${ticketId}/checklist`));
 	const readIdentity = $derived(allowed('identity.read') && !!clientId);
@@ -31,7 +37,19 @@
 		accounts.reload();
 	});
 	let clientUsers = $state<DirUser[] | null>(null);
-	let editing = $state<{ id?: string; text: string; action: ChecklistAction | '' }[] | null>(null);
+	let editing = $state<{ id?: string; text: string; action: ChecklistAction | ''; assignee_id: string; due: string }[] | null>(null);
+	let templates = $state<TicketTemplate[] | null>(null);
+	async function loadTemplates() {
+		if (templates || !clientId) return;
+		templates = await api.get<TicketTemplate[]>(`/ticket-templates?client_id=${clientId}`).catch(() => []);
+	}
+	function addTemplate(id: string) {
+		const t = templates?.find((x) => x.id === id);
+		if (!t || !editing) return;
+		editing = [...editing.filter((i) => i.text.trim()), ...t.checklist.map((c) => ({ text: c.text, action: (c.action ?? '') as ChecklistAction | '', assignee_id: '', due: '' }))];
+	}
+	const dueDay = (iso: string | null | undefined) => (iso ? iso.slice(0, 10) : '');
+	const dueText = (iso: string) => new Date(iso).toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short' });
 	let choosing = $state(false);
 	let chosen = $state('');
 	let running = $state<string | null>(null);
@@ -48,13 +66,16 @@
 			list.reload();
 		}
 	}
-	type EditItem = { id?: string; text: string; action: ChecklistAction | '' };
+	type EditItem = { id?: string; text: string; action: ChecklistAction | ''; assignee_id: string; due: string };
 	function startEdit() {
-		const items: EditItem[] = (list.data?.items ?? []).map((i) => ({ id: i.id, text: i.text, action: i.action ?? '' }));
-		editing = items.length ? items : [{ text: '', action: '' }];
+		const items: EditItem[] = (list.data?.items ?? []).map((i) => ({ id: i.id, text: i.text, action: i.action ?? '', assignee_id: i.assignee_id ?? '', due: dueDay(i.due_at) }));
+		editing = items.length ? items : [{ text: '', action: '', assignee_id: '', due: '' }];
+		loadTemplates();
 	}
 	async function saveItems() {
-		const items = editing!.filter((i) => i.text.trim()).map((i) => ({ id: i.id, text: i.text, action: i.action || null }));
+		const items = editing!
+			.filter((i) => i.text.trim())
+			.map((i) => ({ id: i.id, text: i.text, action: i.action || null, ...(techs.length ? { assignee_id: i.assignee_id || null, due_at: i.due ? new Date(`${i.due}T17:00:00`).toISOString() : null } : {}) }));
 		if (await attempt(() => api.put(`/tickets/${ticketId}/checklist`, { items }), 'Checklist saved.')) {
 			editing = null;
 			list.reload();
@@ -120,11 +141,31 @@
 							<IconButton icon={Trash2} size="sm" variant="danger-ghost" label="Remove item {i + 1}" onclick={() => editing!.splice(i, 1)} />
 						</div>
 						<Select aria-label="Action for item {i + 1}" class="w-full" bind:value={item.action} options={[{ value: '', label: 'Tick off by hand' }, ...checklistActions]} />
+						{#if techs.length}
+							<div class="flex gap-1.5">
+								<Select aria-label="Owner of item {i + 1}" class="min-w-0 flex-1" bind:value={item.assignee_id} options={[{ value: '', label: 'No owner' }, ...techs.map((x) => ({ value: x.id, label: x.name }))]} />
+								<Input aria-label="Due date of item {i + 1}" type="date" class="w-40" bind:value={item.due} />
+							</div>
+						{/if}
 					</li>
 				{/each}
 			</ul>
 			<div class="flex flex-wrap justify-between gap-2">
-				<Button size="sm" variant="ghost" icon={Plus} onclick={() => editing!.push({ text: '', action: '' })}>Add item</Button>
+				<div class="flex flex-wrap gap-2">
+					<Button size="sm" variant="ghost" icon={Plus} onclick={() => editing!.push({ text: '', action: '', assignee_id: '', due: '' })}>Add item</Button>
+					{#if templates?.some((t) => t.checklist.length)}
+						<Select
+							aria-label="Add the items of a template"
+							class="h-7 w-auto text-xs"
+							value=""
+							onchange={(e) => {
+								addTemplate(e.currentTarget.value);
+								e.currentTarget.value = '';
+							}}
+							options={[{ value: '', label: 'Add from template…' }, ...templates.filter((t) => t.checklist.length).map((t) => ({ value: t.id, label: t.name }))]}
+						/>
+					{/if}
+				</div>
 				<div class="flex gap-2">
 					<Button size="sm" onclick={() => (editing = null)}>Cancel</Button>
 					<Button size="sm" variant="primary" onclick={saveItems}>Save</Button>
@@ -148,7 +189,11 @@
 							</div>
 							{#if failed}<p class="text-danger ml-6 text-xs">{item.action_state?.slice(8)}</p>{/if}
 						{/if}
-						{#if item.done_at}<p class="text-muted ml-6 text-xs" title={datetime(item.done_at)}>{item.done_by_name ?? 'Someone'} · {ago(item.done_at)}</p>{/if}
+						{#if item.done_at}<p class="text-muted ml-6 text-xs" title={datetime(item.done_at)}>{item.done_by_name ?? 'Someone'} · {ago(item.done_at)}</p>
+						{:else if item.assignee_name || item.due_at}
+							{@const late = !!item.due_at && new Date(item.due_at).getTime() < Date.now()}
+							<p class="ml-6 text-xs {late ? 'text-danger' : 'text-muted'}">{[item.assignee_name, item.due_at ? `due ${dueText(item.due_at)}` : ''].filter(Boolean).join(' · ')}</p>
+						{/if}
 					</li>
 				{/each}
 			</ul>

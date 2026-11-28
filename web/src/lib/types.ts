@@ -1,5 +1,5 @@
 // Service desk types added by the ticketing revamp live in servicedesk/types.ts.
-import type { BoardOptions, StatusOptions, TicketBilling, TicketCategory, TicketChild, TicketPerson, TicketTag, TypeOptions } from './servicedesk/types.js';
+import type { BoardOptions, StatusOptions, TicketBilling, TicketCategory, TicketChild, TicketFieldDef, TicketFieldScope, TicketPerson, TicketTag, TicketWorkspace, TypeOptions } from './servicedesk/types.js';
 export type * from './servicedesk/types.js';
 
 export type Role = 'admin' | 'technician' | 'readonly';
@@ -53,8 +53,8 @@ export interface TagRef { id: string; name: string; color: TagColor }
 export interface Tag extends TagRef { agents: number; created_at: string }
 
 export type FieldKind = 'text' | 'number' | 'bool' | 'date' | 'select';
-export type FieldEntity = 'agent' | 'client' | 'site';
-export interface CustomField {
+export type FieldEntity = 'agent' | 'client' | 'site' | 'ticket';
+export interface CustomField extends TicketFieldScope {
 	id: string; entity: FieldEntity; name: string; label: string; description: string; kind: FieldKind; options: string[];
 	client_id: string | null; client_name: string | null; script_writable: boolean; position: number; in_use: number;
 }
@@ -305,6 +305,8 @@ export interface TicketMeta {
 	/** Flat, parents before children. Older servers: absent. */
 	categories?: TicketCategory[];
 	tags?: TicketTag[];
+	/** Ticket custom field definitions (T4). Older servers: absent. */
+	custom_fields?: TicketFieldDef[];
 }
 
 export interface Ticket {
@@ -360,7 +362,7 @@ export interface TicketAgent extends AgentSummary {
 	capabilities: string[]; reboot_pending: boolean; missing_patches: number;
 	alerts: { id: string; title: string; severity: Severity; opened_at: string }[];
 }
-export interface TicketDetail extends Ticket {
+export interface TicketDetail extends Ticket, TicketWorkspace {
 	events: TicketEvent[]; attachments: TicketAttachment[]; agents: TicketAgent[]; statuses: BoardStatus[];
 	/** Linked documentation pages, by title. */
 	docs: TicketDoc[];

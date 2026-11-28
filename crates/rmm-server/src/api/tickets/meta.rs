@@ -98,9 +98,11 @@ pub async fn meta(State(st): State<Arc<AppState>>, u: User) -> ApiResult<Json<Va
     )
     .fetch_one(&st.db)
     .await?;
+    // Ticket workspace (T4): ticket custom field definitions, scoped by board and type.
+    let custom_fields = crate::api::fields::ticket_defs(&st.db).await?;
     Ok(Json(json!({
         "boards": boards, "types": types, "technicians": techs, "teams": teams, "done_categories": DONE,
-        "categories": categories, "tags": tags,
+        "categories": categories, "tags": tags, "custom_fields": custom_fields,
         "workflow": crate::ticket_rules::workflow(&st.db).await?,
     })))
 }
