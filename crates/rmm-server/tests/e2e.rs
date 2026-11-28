@@ -8567,7 +8567,7 @@ async fn fields_tags_notes_views(url: &str, admin: &Api, db: &sqlx::PgPool, dir:
         ("duplicate options", def("agent", "x4", "select", json!({ "options": ["a", "A"] }))),
         ("script-writable client field", def("client", "x5", "text", json!({ "script_writable": true }))),
         ("a client field limited to a client", def("client", "x6", "text", json!({ "client_id": a_id }))),
-        ("bad entity", def("ticket", "x7", "text", json!({}))),
+        ("bad entity", def("contact", "x7", "text", json!({}))),
     ] {
         assert_eq!(admin.call(Method::POST, "/custom-fields", Some(body)).await.0, StatusCode::BAD_REQUEST, "{what}");
     }
@@ -8589,7 +8589,7 @@ async fn fields_tags_notes_views(url: &str, admin: &Api, db: &sqlx::PgPool, dir:
     let seen = |defs: &Value| defs.as_array().unwrap().iter().map(|d| d["name"].as_str().unwrap().to_string()).collect::<Vec<_>>();
     assert!(seen(&tech_a.get("/custom-fields?entity=agent").await).iter().all(|n| n != "b_only"), "limited to B");
     assert!(seen(&tech_b.get("/custom-fields?entity=agent").await).contains(&"b_only".to_string()));
-    assert_eq!(tech_a.call(Method::GET, "/custom-fields?entity=ticket", None).await.0, StatusCode::BAD_REQUEST);
+    assert_eq!(tech_a.call(Method::GET, "/custom-fields?entity=contact", None).await.0, StatusCode::BAD_REQUEST);
     let (s, _) = admin.call(Method::PUT, &format!("/custom-fields/{tier_id}"), Some(json!({ "options": ["Gold", "Silver", "Bronze"], "label": "Support tier" }))).await;
     assert!(s.is_success());
     assert_eq!(admin.get("/custom-fields?entity=agent").await.as_array().unwrap().iter().find(|d| d["name"] == "tier").unwrap()["options"].as_array().unwrap().len(), 3);
