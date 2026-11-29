@@ -1,6 +1,6 @@
 # Ticketing revamp: implementation plan
 
-Design record, 2026-11-28. Status: plan, nothing built. The goal is a service desk a technician coming from ConnectWise Manage (PSA) or HaloPSA would find complete: the same depth of classification, workflow, communication and list tooling, without their clutter. Branch `ticketing-revamp` from `main` (378b67d).
+Design record, 2026-11-28. Status: built (T0 to T6, 2026-11-29, unreleased; see [Built](#built) for what differs from the plan and what is left). The goal is a service desk a technician coming from ConnectWise Manage (PSA) or HaloPSA would find complete: the same depth of classification, workflow, communication and list tooling, without their clutter. Branch `ticketing-revamp` from `main` (378b67d).
 
 ## Where ticketing stands
 
@@ -275,3 +275,15 @@ Shared files every track touches, and how to keep merges small: `api/mod.rs` (ro
 ## What can't be proven here
 
 HTML mail in real Outlook, Gmail and Apple Mail; Graph mailboxes sending multipart mail with inline images; Web Push for mentions on real browsers; rule time triggers over real weeks (covered with the test clock only); kanban with thousands of cards per column on a slow device.
+
+## Built
+
+All seven tracks are built on `ticketing-revamp` (migrations `0053` to `0059`). The decisions made while building are in [psa.md](psa.md#ticketing-revamp-2026-11). Where the build differs from the plan:
+
+- **`board_access`** takes individual users as well as teams (one of the two per row), and the rule is one SQL function, `ticket_board_visible(board, user)`. Admins always see every board. Owners, resources, followers, mentions, approvers and pool picks must be people who may see the board; webhooks go to subscriptions whose creator may see it.
+- **Not limited by restricted boards, on purpose:** the client portal (contacts see their own company's tickets), notification channels configured on a board or SLA policy, on-call paging for P1 tickets, and open-ticket counts on settings pages (teams, contacts, SLA policies). A rule's actions run as the system, so a rule can still set an owner who can't see the board (their mail and pushes are still held back).
+- **Webhook events:** `ticket.approval` became `ticket.approval_requested` and `ticket.approval_decided`; `ticket.assigned` covers resources as well as the owner.
+- **API keys** reach the service desk settings with the `desk.manage` permission on the key; settings that need an admin (custom field definitions) stay out of the public API, since a key never acts as more than a technician.
+- **Upgrade test:** the previous release has none of the new tables, so the upgrade job checks what the migrations did to its rows (defaults, the SLA pause, the resolved status mail, unrestricted boards); the restore drill seeds and counts every new table instead.
+
+Left for later: what the section above can't prove here (real mail clients, Graph multipart sending, Web Push on real browsers, time triggers over real weeks, very large kanban columns), and importing from ConnectWise, Halo or Autotask, which stays under Integrations in the roadmap.
