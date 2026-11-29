@@ -17,6 +17,7 @@ pub struct Config {
     pub product_name: Option<String>,
 }
 
+#[cfg_attr(target_os = "macos", allow(dead_code))] // used by the Linux and Windows tray and service code only
 /// The service's display name: "<product> Agent", or "RMM Agent". One line, at most 80 characters.
 pub fn service_display_name(product: Option<&str>) -> String {
     let p: String = product.unwrap_or_default().chars().filter(|c| !c.is_control()).take(60).collect();
