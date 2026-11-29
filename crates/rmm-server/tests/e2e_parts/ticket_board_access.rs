@@ -60,7 +60,7 @@ async fn ticket_board_access(url: &str, admin: &Api, db: &sqlx::PgPool, a_id: &s
     );
     // API keys for the two technicians.
     async fn key(name: &str, who: &Api) -> String {
-        who.post("/api-keys", json!({ "name": format!("ba {name}"), "access": "read", "scopes": ["tickets"] })).await["token"].as_str().unwrap().to_string()
+        who.post("/api-keys", json!({ "name": format!("ba {name}"), "access": "write", "scopes": ["tickets"] })).await["token"].as_str().unwrap().to_string()
     }
     let (out_key, inn_key) = (key("out", &out).await, key("in", &inn).await);
     // A webhook made by someone without access, and one by the admin.
@@ -234,6 +234,17 @@ async fn ticket_board_access(url: &str, admin: &Api, db: &sqlx::PgPool, a_id: &s
     let (s, list) = v1(inn_key.clone(), "/tickets?view=all&q=zq9x".into()).await;
     assert!(s.is_success() && has(&list["items"], &r), "team member's key: {s}");
     assert!(v1(inn_key.clone(), format!("/tickets/{r}")).await.0.is_success());
+    // The revamp's operations are public too, with the same rule.
+    let (s, b) = v1(out_key.clone(), "/boards".into()).await;
+    assert!(s.is_success() && !has(&b, &pb), "outsider's key, boards: {s}");
+    let (s, list) = v1(inn_key.clone(), "/ticket-schedules".into()).await;
+    assert!(s.is_success() && has(&list, &sched), "team member's key, recurring: {s}");
+    let (s, list) = v1(out_key.clone(), "/ticket-schedules".into()).await;
+    assert!(s.is_success() && !has(&list, &sched), "outsider's key, recurring: {s}");
+    assert_eq!(v1(out_key.clone(), format!("/tickets/kanban?board_id={pb}")).await.0, StatusCode::NOT_FOUND);
+    assert_eq!(v1(inn_key.clone(), "/ticket-rules".into()).await.0, StatusCode::FORBIDDEN, "rules need desk.manage");
+    let spec: Value = reqwest::get(format!("{url}/api/v1/openapi.json")).await.unwrap().json().await.unwrap();
+    assert!(spec["components"]["schemas"]["BoardIn"]["properties"]["restricted"].is_object());
 
     // --- no longer restricted: everyone sees it again; then out of the way ------------------------------------
     let pboard = admin.get("/boards").await.as_array().unwrap().iter().find(|b| b["id"] == pb.as_str()).unwrap().clone();

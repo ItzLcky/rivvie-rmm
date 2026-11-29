@@ -1437,6 +1437,67 @@ async fn run(server: &mut Server, db: &sqlx::PgPool, dir: &Path) -> Result<(), S
     Ok(())
 }
 
+/// The tables of the ticketing revamp (migrations 0053-0059) the drill counts after a restore.
+/// `ticket_status_mail` is left out: it's an outbox the restored server drains.
+const DRILL_TICKETING_TABLES: &[&str] = &[
+    "ticket_categories", "ticket_assignees", "ticket_followers", "ticket_links", "ticket_tags", "email_templates", "board_status_notifications",
+    "blocked_senders", "saved_view_defaults", "ticket_reads", "ticket_rules", "ticket_rule_runs", "ticket_rule_fired", "assignment_pools",
+    "board_transitions", "status_approval_holds", "ticket_schedules", "ticket_approvals", "client_alert_notes", "request_forms",
+    "request_form_questions", "kb_article_uses", "board_access",
+];
+
+/// At least one row in each of [`DRILL_TICKETING_TABLES`] (whatever the e2e run left), on a board
+/// of its own so its transitions and approval hold change nothing else.
+async fn drill_ticketing_rows(admin: &Api, db: &sqlx::PgPool, a_id: &str, ticket: &str) {
+    let board = admin
+        .post("/boards", json!({ "name": "Drill desk", "statuses": [{ "name": "New", "category": "new", "is_default": true },
+            { "name": "Working", "category": "open" }, { "name": "Fixed", "category": "resolved" }, { "name": "Closed", "category": "closed" }] }))
+        .await["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let other = admin.post("/tickets", json!({ "subject": "Restore drill, linked", "client_id": a_id })).await["id"].as_str().unwrap().to_string();
+    let me: String = sqlx::query_scalar("SELECT id::text FROM users WHERE email = $1").bind(ADMIN_EMAIL).fetch_one(db).await.unwrap();
+    admin.post(&format!("/tickets/{ticket}/links"), json!({ "other_id": other, "kind": "related" })).await;
+    admin.post(&format!("/tickets/{ticket}/follow"), json!({})).await;
+    admin.post(&format!("/tickets/{ticket}/approvals"), json!({ "approvers": [{ "kind": "user", "user_id": me }] })).await;
+    admin.post("/ticket-schedules", json!({ "name": "Drill monthly", "client_id": a_id, "board_id": board, "subject": "Drill", "cron": "0 9 1 * *" })).await;
+    let seeds = [
+        "INSERT INTO ticket_categories (id, name) VALUES (gen_random_uuid(), 'Drill category')",
+        "INSERT INTO ticket_assignees (ticket_id, user_id, added_by) VALUES ($1::uuid, $2::uuid, $2::uuid) ON CONFLICT DO NOTHING",
+        "INSERT INTO tags (id, name) VALUES ('00000000-0000-4000-8059-000000000001', 'drill') ON CONFLICT DO NOTHING",
+        "INSERT INTO ticket_tags (ticket_id, tag_id) VALUES ($1::uuid, '00000000-0000-4000-8059-000000000001') ON CONFLICT DO NOTHING",
+        "INSERT INTO email_templates (event, subject, body_md) VALUES ('forward', 'Drill {{ticket.number}}', 'Drill.') ON CONFLICT DO NOTHING",
+        "INSERT INTO blocked_senders (id, pattern) VALUES (gen_random_uuid(), 'drill@blocked.example')",
+        "INSERT INTO saved_view_defaults (user_id, page, builtin) VALUES ($2::uuid, 'tickets', 'open') ON CONFLICT DO NOTHING",
+        "INSERT INTO ticket_reads (ticket_id, user_id) VALUES ($1::uuid, $2::uuid) ON CONFLICT DO NOTHING",
+        "INSERT INTO ticket_rules (id, name, trigger) VALUES ('00000000-0000-4000-8059-000000000002', 'Drill rule', 'created') ON CONFLICT DO NOTHING",
+        "INSERT INTO ticket_rule_runs (rule_id, ticket_id, trigger, ok, did) VALUES ('00000000-0000-4000-8059-000000000002', $1::uuid, 'created', true, '{drill}')",
+        "INSERT INTO ticket_rule_fired (rule_id, ticket_id, anchor) VALUES ('00000000-0000-4000-8059-000000000002', $1::uuid, now()) ON CONFLICT DO NOTHING",
+        "INSERT INTO assignment_pools (id, name) VALUES (gen_random_uuid(), 'Drill pool')",
+        "INSERT INTO board_transitions (board_id, from_status_id, to_status_id)
+           SELECT $3::uuid, a.id, b.id FROM board_statuses a, board_statuses b
+            WHERE a.board_id = $3::uuid AND b.board_id = $3::uuid AND a.name = 'New' AND b.name = 'Working'",
+        "INSERT INTO status_approval_holds (status_id) SELECT id FROM board_statuses WHERE board_id = $3::uuid AND name = 'New'",
+        "INSERT INTO client_alert_notes (id, client_id, body) VALUES (gen_random_uuid(), $4::uuid, 'Drill: no work without a PO')",
+        "INSERT INTO request_forms (id, name, board_id) VALUES ('00000000-0000-4000-8059-000000000003', 'Drill request', $3::uuid) ON CONFLICT DO NOTHING",
+        "INSERT INTO request_form_questions (id, form_id, label, kind) VALUES (gen_random_uuid(), '00000000-0000-4000-8059-000000000003', 'What broke?', 'text')",
+        "INSERT INTO kb_articles (id, title, body) VALUES ('00000000-0000-4000-8059-000000000004', 'Drill article', 'x') ON CONFLICT DO NOTHING",
+        "INSERT INTO kb_article_uses (article_id, ticket_id, kind, user_id) VALUES ('00000000-0000-4000-8059-000000000004', $1::uuid, 'link', $2::uuid)",
+        "INSERT INTO board_access (id, board_id, user_id) VALUES (gen_random_uuid(), $3::uuid, $2::uuid)",
+    ];
+    // The values are ids this run made (UUIDs), so they go in as literals: each seed uses some of them.
+    for q in seeds {
+        let lit = |id: &str| format!("'{}'", uuid::Uuid::parse_str(id).unwrap());
+        let q = q.replace("$1", &lit(ticket)).replace("$2", &lit(&me)).replace("$3", &lit(&board)).replace("$4", &lit(a_id));
+        sqlx::query(sqlx::AssertSqlSafe(q.clone())).execute(db).await.unwrap_or_else(|e| panic!("{q}: {e}"));
+    }
+    for t in DRILL_TICKETING_TABLES {
+        let (n,): (i64,) = sqlx::query_as(sqlx::AssertSqlSafe(format!("SELECT count(*) FROM {t}"))).fetch_one(db).await.unwrap();
+        assert!(n > 0, "the drill has a row in {t}");
+    }
+}
+
 /// Rows a restored backup has to give back (see the module docs, `RMM_E2E_DRILL`).
 async fn drill_expectations(server: &Server, admin: &Api, db: &sqlx::PgPool, admin_secret: &str, a_id: &str, path: &str) {
     const VAULT_PW: &str = "drill-vault-password";
@@ -1447,9 +1508,13 @@ async fn drill_expectations(server: &Server, admin: &Api, db: &sqlx::PgPool, adm
     let up: Value = admin.http.post(format!("{}/tickets/{ticket_id}/attachments", admin.base)).multipart(form).send().await.unwrap().json().await.unwrap();
     let attachment_id = up[0]["id"].as_str().unwrap().to_string();
     let item = admin.post(&format!("/clients/{a_id}/vault"), json!({ "name": "Drill item", "password": VAULT_PW })).await;
+    drill_ticketing_rows(admin, db, a_id, &ticket_id).await;
     // Tables that don't change once the server and agents are stopped.
     let mut counts = serde_json::Map::new();
-    for t in ["users", "clients", "tickets", "ticket_attachments", "ticket_events", "invoices", "vault_items", "vault_keys", "contacts", "client_docs", "mailboxes"] {
+    for t in ["users", "clients", "tickets", "ticket_attachments", "ticket_events", "invoices", "vault_items", "vault_keys", "contacts", "client_docs", "mailboxes"]
+        .into_iter()
+        .chain(DRILL_TICKETING_TABLES.iter().copied())
+    {
         let (n,): (i64,) = sqlx::query_as(sqlx::AssertSqlSafe(format!("SELECT count(*) FROM {t}"))).fetch_one(db).await.unwrap();
         counts.insert(t.into(), n.into());
     }
@@ -3420,6 +3485,19 @@ async fn previous_release_rows(admin: &Api, path: &str) {
     assert_eq!((t["billing"].as_str(), t["reopens"].as_i64(), t["cc"].clone(), t["resolution"].as_str()), (Some("default"), Some(0), json!([]), Some("")), "{t}");
     assert!(t["category_id"].is_null() && t["parent_id"].is_null() && t["resources"] == json!([]), "{t}");
     assert!(t["statuses"].as_array().unwrap().iter().any(|s| s["is_default"] == true), "its board has a default status: {t}");
+    // 0053: the SLA pause follows the old rule (waiting on the client, resolved, closed).
+    for st in t["statuses"].as_array().unwrap() {
+        let paused = matches!(st["category"].as_str(), Some("waiting_client" | "resolved" | "closed"));
+        assert_eq!(st["sla_pause"], paused, "the SLA pause of {st}");
+    }
+    // 0054: the old board's resolved status tells the contact; 0059: old boards aren't restricted.
+    let notes = admin.get("/settings/email/status-notifications").await;
+    let old_board = notes.as_array().unwrap().iter().find(|b| b["board_id"] == t["board_id"]).expect("the old board's status mail");
+    let resolved = old_board["statuses"].as_array().unwrap().iter().find(|s| s["category"] == "resolved").expect("a resolved status");
+    assert_eq!(resolved["rules"], json!([{ "audience": "contact", "template_event": "resolved" }]), "{resolved}");
+    let boards = admin.get("/boards").await;
+    let b = boards.as_array().unwrap().iter().find(|b| b["id"] == t["board_id"]).expect("the old board");
+    assert_eq!((b["restricted"].as_bool(), b["access"].clone()), (Some(false), json!({ "team_ids": [], "user_ids": [] })), "{b}");
     let found = admin.get(&format!("/search?q={}", url_escape(&s("hostname")))).await;
     assert!(found.to_string().contains(&s("agent_id")), "search finds the old agent: {found}");
     println!("previous release's rows: ok (client, agent with {} metric samples, ticket T-{})", points.as_array().unwrap().len(), e["ticket_number"]);
