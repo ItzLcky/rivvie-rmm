@@ -157,7 +157,8 @@ pub async fn assign_from_pool(st: &AppState, id: Uuid, pool: Uuid, client: Optio
     if !matches!(locked, Some(None)) {
         return Ok(None);
     }
-    let Some(user) = crate::ticket_pools::pick(st, &mut tx, pool, client).await? else { return Ok(None) };
+    let board: Option<Uuid> = sqlx::query_scalar("SELECT board_id FROM tickets WHERE id = $1").bind(id).fetch_optional(&mut *tx).await?;
+    let Some(user) = crate::ticket_pools::pick(st, &mut tx, pool, client, board).await? else { return Ok(None) };
     let (name, pool_name): (String, String) = sqlx::query_as("SELECT (SELECT name FROM users WHERE id = $1), (SELECT name FROM assignment_pools WHERE id = $2)")
         .bind(user)
         .bind(pool)
@@ -1301,7 +1302,7 @@ async fn apply_actions(st: &AppState, db: &mut PgConnection, rule: &Rule, id: Uu
             }
             Action::AssignPool { pool_id } => {
                 let pool = name(db, "assignment_pools", Some(*pool_id)).await?.context("the assignment pool no longer exists")?;
-                match crate::ticket_pools::pick(st, db, *pool_id, cur.client_id).await? {
+                match crate::ticket_pools::pick(st, db, *pool_id, cur.client_id, Some(cur.board_id)).await? {
                     Some(u) if Some(u) == cur.assignee_id => None,
                     Some(u) => {
                         set_owner(db, id, Some(u)).await?;
@@ -1651,12 +1652,15 @@ pub async fn workflow(db: &sqlx::PgPool) -> sqlx::Result<Value> {
 
 /// Which of the last 200 tickets (that `scope` may see) the rule's board limit and conditions
 /// match now. Time clocks aren't checked.
-pub async fn dry_run(st: &AppState, rule: &Rule, scope: Option<&[Uuid]>) -> anyhow::Result<Vec<Value>> {
+/// Which of the last 200 tickets `u` may see the rule would match.
+pub async fn dry_run(st: &AppState, rule: &Rule, u: &crate::auth::User) -> anyhow::Result<Vec<Value>> {
     let ids: Vec<(Uuid, i64, String)> = sqlx::query_as(
         "SELECT id, number, subject FROM tickets WHERE merged_into IS NULL AND ($1::uuid[] IS NULL OR client_id = ANY($1))
+            AND NOT (board_id = ANY($2))
           ORDER BY created_at DESC LIMIT 200",
     )
-    .bind(scope)
+    .bind(u.scope())
+    .bind(u.hidden_boards())
     .fetch_all(&st.db)
     .await?;
     let mut conn = st.db.acquire().await?;

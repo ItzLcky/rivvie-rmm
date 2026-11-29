@@ -248,9 +248,11 @@ pub async fn from_template(State(st): State<Arc<AppState>>, u: User, Json(b): Js
     let subject = subject.replace("{name}", &name).split_whitespace().collect::<Vec<_>>().join(" ");
     let subject = subject.trim_end_matches(|c: char| c == ':' || c.is_whitespace()).to_string();
     let subject = if subject.is_empty() { t.name.clone() } else { subject.chars().take(300).collect() };
-    let board = match t.board_id {
+    // A template's restricted board the user may not see isn't used: the first board they may see is.
+    let board = match t.board_id.filter(|b| u.can_see_board(*b)) {
         Some(b) => b,
-        None => sqlx::query_scalar("SELECT id FROM boards ORDER BY position, name LIMIT 1")
+        None => sqlx::query_scalar("SELECT id FROM boards WHERE NOT (id = ANY($1)) ORDER BY position, name LIMIT 1")
+            .bind(u.hidden_boards())
             .fetch_optional(&mut *tx)
             .await?
             .ok_or_else(|| ApiError::Conflict("there is no ticket board".into()))?,

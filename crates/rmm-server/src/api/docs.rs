@@ -120,11 +120,12 @@ pub async fn get(State(st): State<Arc<AppState>>, u: User, Path(id): Path<Uuid>)
     let tickets: Vec<TicketLink> = sqlx::query_as(
         "SELECT t.id, t.number, t.subject, bs.name AS status, bs.category AS status_category, t.updated_at
            FROM ticket_docs td JOIN tickets t ON t.id = td.ticket_id JOIN board_statuses bs ON bs.id = t.status_id
-          WHERE td.doc_id = $1 AND ($2::uuid[] IS NULL OR t.client_id = ANY($2))
+          WHERE td.doc_id = $1 AND ($2::uuid[] IS NULL OR t.client_id = ANY($2)) AND NOT (t.board_id = ANY($3))
           ORDER BY t.created_at DESC, t.number DESC LIMIT 50",
     )
     .bind(id)
     .bind(u.scope())
+    .bind(u.hidden_boards())
     .fetch_all(&st.db)
     .await?;
     let mut v = serde_json::to_value(&d).map_err(anyhow::Error::from)?;

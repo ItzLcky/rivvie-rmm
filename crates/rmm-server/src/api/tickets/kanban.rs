@@ -54,7 +54,7 @@ pub async fn kanban(
     Query(mut q): Query<ListQuery>,
 ) -> ApiResult<Json<Value>> {
     let board: Option<String> = sqlx::query_scalar("SELECT name FROM boards WHERE id = $1").bind(k.board_id).fetch_optional(&st.db).await?;
-    let board = board.ok_or(ApiError::NotFound("board"))?;
+    let board = board.filter(|_| u.can_see_board(k.board_id)).ok_or(ApiError::NotFound("board"))?;
     let statuses: Vec<Value> = sqlx::query_scalar(
         "SELECT jsonb_build_object('id', id, 'name', name, 'category', category, 'color', color, 'position', position,
                                    'require_resolution', require_resolution, 'require_time', require_time)
@@ -83,7 +83,8 @@ pub async fn kanban(
         if let Some((key, id)) = &plan.cursor {
             rows = rows.bind(key).bind(id);
         }
-        let rows = rows.fetch_all(&st.db).await?;
+        let mut rows = rows.fetch_all(&st.db).await?;
+        super::hide_parent(&st, &u, &mut rows).await?;
         let total: i64 = sqlx::query_scalar_with(AssertSqlSafe(paging::count_sql(&filters)), cw.pg()).fetch_one(&st.db).await?;
         columns.push(Column { status: s, page: plan.finish(rows, |r| (r.sort_key.clone(), r.id.to_string()), total) });
     }

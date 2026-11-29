@@ -47,6 +47,7 @@
 	let board = $state<{
 		id: string | null; name: string; description: string; statuses: StatusDraft[]; default_team_id: string; notify_channel_ids: string[];
 		auto_close_days: string; waiting_remind_days: string; waiting_reminders: number; waiting_close: boolean; mailbox_id: string; archived: boolean;
+		restricted: boolean; team_ids: string[]; user_ids: string[];
 	} | null>(null);
 	const pauses = (c: StatusCategory) => c === 'waiting_client' || c === 'resolved' || c === 'closed';
 	const statusDraft = (name: string, category: StatusCategory, is_default = false): StatusDraft => ({
@@ -66,7 +67,8 @@
 					})),
 					default_team_id: b.default_team_id ?? '', notify_channel_ids: [...b.notify_channel_ids],
 					auto_close_days: b.auto_close_days ? String(b.auto_close_days) : '', waiting_remind_days: b.waiting_remind_days ? String(b.waiting_remind_days) : '',
-					waiting_reminders: b.waiting_reminders ?? 2, waiting_close: b.waiting_close ?? false, mailbox_id: b.mailbox_id ?? '', archived: b.archived ?? false
+					waiting_reminders: b.waiting_reminders ?? 2, waiting_close: b.waiting_close ?? false, mailbox_id: b.mailbox_id ?? '', archived: b.archived ?? false,
+					restricted: b.restricted ?? false, team_ids: [...(b.access?.team_ids ?? [])], user_ids: [...(b.access?.user_ids ?? [])]
 				}
 			: {
 					id: null,
@@ -80,6 +82,9 @@
 					waiting_close: false,
 					mailbox_id: '',
 					archived: false,
+					restricted: false,
+					team_ids: [],
+					user_ids: [],
 					statuses: [
 						statusDraft('New', 'new', true),
 						statusDraft('In progress', 'open'),
@@ -103,7 +108,8 @@
 				name: b.name, description: b.description, statuses: b.statuses.map(({ open: _o, ...s }) => s), default_team_id: b.default_team_id || null,
 				notify_channel_ids: b.notify_channel_ids, auto_close_days: b.auto_close_days ? Number(b.auto_close_days) : null,
 				waiting_remind_days: b.waiting_remind_days ? Number(b.waiting_remind_days) : null, waiting_reminders: Number(b.waiting_reminders),
-				waiting_close: b.waiting_close, mailbox_id: b.mailbox_id || null, archived: b.archived
+				waiting_close: b.waiting_close, mailbox_id: b.mailbox_id || null, archived: b.archived,
+				restricted: b.restricted, access: { team_ids: b.team_ids, user_ids: b.user_ids }
 			};
 			if (b.id) await api.put(`/boards/${b.id}`, body);
 			else await api.post('/boards', body);
@@ -239,7 +245,10 @@
 					{#each list as b (b.id)}
 						<li class="flex flex-wrap items-center gap-x-3 gap-y-2 px-5 py-3 text-sm">
 							<div class="min-w-0 flex-1">
-								<div class="font-medium">{b.name} <span class="text-muted text-xs font-normal">· {plural(b.open_tickets, 'open ticket')}</span></div>
+								<div class="font-medium">
+									{b.name} <span class="text-muted text-xs font-normal">· {plural(b.open_tickets, 'open ticket')}</span>
+									{#if b.restricted}<Badge tone="warning" title="Only admins and the teams and people on its access list see its tickets">Restricted</Badge>{/if}
+								</div>
 								<div class="mt-1 flex flex-wrap gap-1">
 									{#each b.statuses as s (s.id)}<Badge tone={categoryOf(s.category).tone} title={categoryOf(s.category).label}>{s.name}</Badge>{/each}
 								</div>
@@ -453,6 +462,44 @@
 				<Switch bind:checked={board.waiting_close} disabled={!board.waiting_remind_days}>Resolve the ticket after the last reminder</Switch>
 				<Switch bind:checked={board.archived}>Archived: not offered for new tickets</Switch>
 			</div>
+			<fieldset class="space-y-2">
+				<legend class="label">Access</legend>
+				<Switch bind:checked={board.restricted}>Restricted: only admins and the teams and people below see its tickets</Switch>
+				{#if board.restricted}
+					<p class="hint">
+						Everyone else gets nothing from this board: not in lists, counts, search, reports, notifications or email. Client portal contacts still see their own tickets.
+					</p>
+					<div class="grid gap-3 sm:grid-cols-2">
+						<fieldset>
+							<legend class="text-muted mb-1 text-xs font-medium">Teams</legend>
+							{#if meta.data?.teams.length}
+								<div class="space-y-1.5">
+									{#each meta.data.teams as t (t.id)}
+										<Checkbox
+											checked={board.team_ids.includes(t.id)}
+											onchange={(on: boolean) => (board!.team_ids = on ? [...board!.team_ids, t.id] : board!.team_ids.filter((x) => x !== t.id))}
+										>{t.name}</Checkbox>
+									{/each}
+								</div>
+							{:else}
+								<p class="hint">No teams yet.</p>
+							{/if}
+						</fieldset>
+						<fieldset>
+							<legend class="text-muted mb-1 text-xs font-medium">People</legend>
+							<div class="max-h-48 space-y-1.5 overflow-y-auto">
+								{#each meta.data?.technicians ?? [] as u (u.id)}
+									<Checkbox
+										checked={board.user_ids.includes(u.id)}
+										onchange={(on: boolean) => (board!.user_ids = on ? [...board!.user_ids, u.id] : board!.user_ids.filter((x) => x !== u.id))}
+									>{u.name}</Checkbox>
+								{/each}
+							</div>
+						</fieldset>
+					</div>
+					{#if !board.team_ids.length && !board.user_ids.length}<p class="text-warning text-xs" role="status">With nobody on the list, only admins see this board.</p>{/if}
+				{/if}
+			</fieldset>
 		</form>
 		{#snippet footer()}
 			<Button onclick={() => (board = null)}>Cancel</Button>

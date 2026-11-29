@@ -159,7 +159,7 @@ async fn create_ticket(st: &AppState, db: &mut PgConnection, s: &Sched, occurren
     if assignee.is_none()
         && let Some(p) = s.pool_id
     {
-        assignee = crate::ticket_pools::pick(st, db, p, Some(s.client_id)).await?;
+        assignee = crate::ticket_pools::pick(st, db, p, Some(s.client_id), Some(board)).await?;
     }
     let created = tickets::create(
         db,

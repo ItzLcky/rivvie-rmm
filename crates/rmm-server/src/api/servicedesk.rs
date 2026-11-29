@@ -280,8 +280,11 @@ pub async fn update_email_domains(State(st): State<Arc<AppState>>, u: User, Path
 // Boards, statuses, ticket types
 // ---------------------------------------------------------------------------
 
+/// Every board for whoever configures the desk (`desk.manage`, so they can set a restricted
+/// board's access); for anyone else, only the boards they may see.
 pub async fn list_boards(State(st): State<Arc<AppState>>, u: User) -> ApiResult<Json<Vec<super::tickets::BoardOut>>> {
-    Ok(Json(super::tickets::boards(&st.db, u.scope()).await?))
+    let all = u.desk_manage().is_ok();
+    Ok(Json(super::tickets::boards(&st.db, &u, all).await?))
 }
 
 #[derive(Deserialize)]
@@ -337,6 +340,59 @@ pub struct BoardIn {
     mailbox_id: Option<Option<Uuid>>,
     /// Not offered for new tickets.
     archived: Option<bool>,
+    /// Restricted boards: only admins and the teams and users in `access` see its tickets.
+    /// Left out: keep what's saved.
+    restricted: Option<bool>,
+    access: Option<BoardAccessIn>,
+}
+
+/// Who may see a restricted board's tickets, besides admins.
+#[derive(Deserialize, Default)]
+pub struct BoardAccessIn {
+    #[serde(default)]
+    team_ids: Vec<Uuid>,
+    #[serde(default)]
+    user_ids: Vec<Uuid>,
+}
+
+/// Saves a board's restriction and access list (`None`: keep). Returns whether anything changed.
+async fn save_access(db: &mut sqlx::PgConnection, board: Uuid, restricted: Option<bool>, access: Option<&BoardAccessIn>) -> ApiResult<bool> {
+    if let Some(r) = restricted {
+        sqlx::query("UPDATE boards SET restricted = $2 WHERE id = $1").bind(board).bind(r).execute(&mut *db).await?;
+    }
+    let Some(a) = access else { return Ok(restricted.is_some()) };
+    if a.team_ids.len() > 100 || a.user_ids.len() > 500 {
+        return Err(ApiError::BadRequest("at most 100 teams and 500 users on a board's access list".into()));
+    }
+    let teams: i64 = sqlx::query_scalar("SELECT count(*) FROM teams WHERE id = ANY($1)").bind(&a.team_ids).fetch_one(&mut *db).await?;
+    let mut team_ids = a.team_ids.clone();
+    team_ids.sort();
+    team_ids.dedup();
+    if teams as usize != team_ids.len() {
+        return Err(ApiError::NotFound("team"));
+    }
+    let mut user_ids = a.user_ids.clone();
+    user_ids.sort();
+    user_ids.dedup();
+    let users: i64 = sqlx::query_scalar("SELECT count(*) FROM users WHERE id = ANY($1) AND role IN ('technician', 'admin', 'readonly')")
+        .bind(&user_ids)
+        .fetch_one(&mut *db)
+        .await?;
+    if users as usize != user_ids.len() {
+        return Err(ApiError::NotFound("user"));
+    }
+    sqlx::query("DELETE FROM board_access WHERE board_id = $1").bind(board).execute(&mut *db).await?;
+    sqlx::query("INSERT INTO board_access (id, board_id, team_id) SELECT gen_random_uuid(), $1, x FROM unnest($2::uuid[]) x")
+        .bind(board)
+        .bind(&team_ids)
+        .execute(&mut *db)
+        .await?;
+    sqlx::query("INSERT INTO board_access (id, board_id, user_id) SELECT gen_random_uuid(), $1, x FROM unnest($2::uuid[]) x")
+        .bind(board)
+        .bind(&user_ids)
+        .execute(&mut *db)
+        .await?;
+    Ok(true)
 }
 
 fn clean(s: &str, what: &str, max: usize) -> ApiResult<String> {
@@ -556,8 +612,10 @@ pub async fn create_board(State(st): State<Arc<AppState>>, u: User, Json(b): Jso
         .await
         .map_err(board_conflict)?;
     save_statuses(&mut tx, id, &b.statuses).await?;
+    save_access(&mut tx, id, b.restricted, b.access.as_ref()).await?;
     tx.commit().await?;
-    auth::audit(&st.db, Some(u.id), "board.create", Some(("board", id)), json!({ "name": b.name.trim() })).await;
+    auth::audit(&st.db, Some(u.id), "board.create", Some(("board", id)), json!({ "name": b.name.trim(), "restricted": b.restricted.unwrap_or(false) }))
+        .await;
     Ok(Json(json!({ "id": id })))
 }
 
@@ -596,8 +654,20 @@ pub async fn update_board(State(st): State<Arc<AppState>>, u: User, Path(id): Pa
         return Err(ApiError::NotFound("board"));
     }
     save_statuses(&mut tx, id, &b.statuses).await?;
+    let access_changed = save_access(&mut tx, id, b.restricted, b.access.as_ref()).await?;
     tx.commit().await?;
     auth::audit(&st.db, Some(u.id), "board.update", Some(("board", id)), json!({ "name": b.name.trim() })).await;
+    if access_changed {
+        let (restricted, teams, users): (bool, Vec<Uuid>, Vec<Uuid>) = sqlx::query_as(
+            "SELECT b.restricted, ARRAY(SELECT team_id FROM board_access WHERE board_id = b.id AND team_id IS NOT NULL),
+                    ARRAY(SELECT user_id FROM board_access WHERE board_id = b.id AND user_id IS NOT NULL) FROM boards b WHERE b.id = $1",
+        )
+        .bind(id)
+        .fetch_one(&st.db)
+        .await?;
+        auth::audit(&st.db, Some(u.id), "board.access", Some(("board", id)), json!({ "restricted": restricted, "team_ids": teams, "user_ids": users }))
+            .await;
+    }
     Ok(Json(json!({ "ok": true })))
 }
 

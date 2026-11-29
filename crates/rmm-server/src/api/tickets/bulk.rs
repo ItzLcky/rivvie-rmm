@@ -186,7 +186,8 @@ async fn resources(db: &mut sqlx::PgConnection, u: &User, id: Uuid, add: &[Uuid]
     let had: Vec<Uuid> = sqlx::query_scalar("SELECT user_id FROM ticket_assignees WHERE ticket_id = $1").bind(id).fetch_all(&mut *db).await?;
     let mut want: Vec<Uuid> = had.iter().filter(|x| !remove.contains(x)).copied().collect();
     want.extend(add.iter().filter(|x| !had.contains(x) && Some(**x) != owner));
-    let want = check_resources(db, &want, client).await?;
+    let board = super::board_of(db, id).await?;
+    let want = check_resources(db, &want, client, Some(board)).await?;
     let added: Vec<Uuid> = want.iter().filter(|x| !had.contains(x)).copied().collect();
     let removed: Vec<Uuid> = had.iter().filter(|x| !want.contains(x)).copied().collect();
     if added.is_empty() && removed.is_empty() {

@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 use sqlx::{AssertSqlSafe, PgConnection};
 use uuid::Uuid;
 
-use super::{FROM, VISIBLE, fetch, visible};
+use super::{FROM, VISIBLE, board_ok, fetch, visible};
 use crate::auth::{self, Role, User};
 use crate::error::{ApiError, ApiResult};
 use crate::state::AppState;
@@ -113,21 +113,25 @@ pub async fn context(State(st): State<Arc<AppState>>, u: User, Path(id): Path<Uu
     let (contact_open, contact_closed, devices) = match t.contact_id {
         Some(c) => {
             let open = sqlx::query_as(AssertSqlSafe(format!(
-                "SELECT {BRIEF} {FROM} WHERE {VISIBLE} AND t.contact_id = $2 AND t.id <> $3 AND t.merged_into IS NULL
-                   AND bs.category NOT IN ('resolved', 'closed') ORDER BY t.updated_at DESC LIMIT 10"
+                "SELECT {BRIEF} {FROM} WHERE {VISIBLE} AND {hidden} AND t.contact_id = $2 AND t.id <> $3 AND t.merged_into IS NULL
+                   AND bs.category NOT IN ('resolved', 'closed') ORDER BY t.updated_at DESC LIMIT 10",
+                hidden = board_ok("t", 4)
             )))
             .bind(u.scope())
             .bind(c)
             .bind(id)
+            .bind(u.hidden_boards())
             .fetch_all(&mut *db)
             .await?;
             let closed = sqlx::query_as(AssertSqlSafe(format!(
-                "SELECT {BRIEF} {FROM} WHERE {VISIBLE} AND t.contact_id = $2 AND t.id <> $3 AND t.merged_into IS NULL
-                   AND bs.category IN ('resolved', 'closed') ORDER BY coalesce(t.resolved_at, t.updated_at) DESC LIMIT 5"
+                "SELECT {BRIEF} {FROM} WHERE {VISIBLE} AND {hidden} AND t.contact_id = $2 AND t.id <> $3 AND t.merged_into IS NULL
+                   AND bs.category IN ('resolved', 'closed') ORDER BY coalesce(t.resolved_at, t.updated_at) DESC LIMIT 5",
+                hidden = board_ok("t", 4)
             )))
             .bind(u.scope())
             .bind(c)
             .bind(id)
+            .bind(u.hidden_boards())
             .fetch_all(&mut *db)
             .await?;
             (open, closed, device_suggestions(&mut db, c, Some(id)).await?)
@@ -135,12 +139,14 @@ pub async fn context(State(st): State<Arc<AppState>>, u: User, Path(id): Path<Uu
         None => (vec![], vec![], vec![]),
     };
     let device_tickets = sqlx::query_as(AssertSqlSafe(format!(
-        "SELECT {BRIEF} {FROM} WHERE {VISIBLE} AND t.id <> $2 AND t.merged_into IS NULL AND t.created_at > now() - interval '30 days'
+        "SELECT {BRIEF} {FROM} WHERE {VISIBLE} AND {hidden} AND t.id <> $2 AND t.merged_into IS NULL AND t.created_at > now() - interval '30 days'
            AND EXISTS (SELECT 1 FROM ticket_agents x JOIN ticket_agents y ON y.agent_id = x.agent_id WHERE x.ticket_id = $2 AND y.ticket_id = t.id)
-         ORDER BY t.created_at DESC LIMIT 10"
+         ORDER BY t.created_at DESC LIMIT 10",
+        hidden = board_ok("t", 3)
     )))
     .bind(u.scope())
     .bind(id)
+    .bind(u.hidden_boards())
     .fetch_all(&mut *db)
     .await?;
     Ok(Json(TicketContext { contact_open, contact_closed, devices, device_tickets }))

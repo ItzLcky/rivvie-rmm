@@ -215,28 +215,69 @@ const FROM: &str = "FROM tickets t JOIN boards b ON b.id = t.board_id JOIN board
      LEFT JOIN ticket_categories cat ON cat.id = t.category_id LEFT JOIN ticket_categories cat2 ON cat2.id = cat.parent_id
      LEFT JOIN ticket_categories cat3 ON cat3.id = cat2.parent_id LEFT JOIN tickets pt ON pt.id = t.parent_id
      LEFT JOIN contracts ct ON ct.id = t.contract_id";
-/// `$1` is the user's scope. Triage tickets (no client) only match an unscoped user.
+/// `$1` is the user's scope. Triage tickets (no client) only match an unscoped user. Use it with
+/// [`board_ok`] (restricted boards); `visible` and `fetch` do both.
 const VISIBLE: &str = "($1::uuid[] IS NULL OR t.client_id = ANY($1))";
+
+/// Restricted boards: the clause that leaves out tickets on boards the user may not see, for a
+/// ticket alias (`t`) whose `board_id` is checked against `$n`, bound to `u.hidden_boards()`.
+/// Every query that reads tickets for a signed-in user (or an API key) applies it next to the
+/// client scope; `restricted_boards_are_applied` below keeps the list of places honest.
+pub(crate) fn board_ok(alias: &str, n: usize) -> String {
+    format!("NOT ({alias}.board_id = ANY(${n}::uuid[]))")
+}
+
+/// The same rule for a recipient who isn't the caller (notifications, mail to the team or
+/// followers, Web Push): SQL that is true when the user in `user` may see tickets on `board`.
+pub(crate) fn board_visible_to(board: &str, user: &str) -> String {
+    format!("ticket_board_visible({board}, {user})")
+}
 const CATEGORY_RANK: &str = "(array_position(ARRAY['new','open','waiting_client','waiting_vendor','resolved','closed'], bs.category))";
 
 /// The ticket's client (None for triage), if `u` may see it.
 pub async fn visible(st: &AppState, u: &User, id: Uuid) -> ApiResult<Option<Uuid>> {
-    let client: Option<Option<Uuid>> =
-        sqlx::query_scalar("SELECT client_id FROM tickets WHERE id = $1").bind(id).fetch_optional(&st.db).await?;
-    match client {
-        Some(Some(c)) if u.can_see_client(c) => Ok(Some(c)),
-        Some(None) if u.scope().is_none() => Ok(None),
+    let row: Option<(Option<Uuid>, Uuid)> =
+        sqlx::query_as("SELECT client_id, board_id FROM tickets WHERE id = $1").bind(id).fetch_optional(&st.db).await?;
+    match row {
+        Some((_, board)) if !u.can_see_board(board) => Err(ApiError::NotFound("ticket")),
+        Some((Some(c), _)) if u.can_see_client(c) => Ok(Some(c)),
+        Some((None, _)) if u.scope().is_none() => Ok(None),
         _ => Err(ApiError::NotFound("ticket")),
     }
 }
 
 async fn fetch(st: &AppState, u: &User, id: Uuid) -> ApiResult<TicketRow> {
-    sqlx::query_as(AssertSqlSafe(format!("SELECT {COLS} {FROM} WHERE t.id = $2 AND {VISIBLE}")))
-        .bind(u.scope())
-        .bind(id)
-        .fetch_optional(&st.db)
-        .await?
-        .ok_or(ApiError::NotFound("ticket"))
+    let mut t: TicketRow =
+        sqlx::query_as(AssertSqlSafe(format!("SELECT {COLS} {FROM} WHERE t.id = $2 AND {VISIBLE} AND {}", board_ok("t", 3))))
+            .bind(u.scope())
+            .bind(id)
+            .bind(u.hidden_boards())
+            .fetch_optional(&st.db)
+            .await?
+            .ok_or(ApiError::NotFound("ticket"))?;
+    hide_parent(st, u, std::slice::from_mut(&mut t)).await?;
+    Ok(t)
+}
+
+/// A parent on a board the user may not see is named only by its id (no number or subject).
+async fn hide_parent(st: &AppState, u: &User, rows: &mut [TicketRow]) -> ApiResult<()> {
+    if u.hidden_boards().is_empty() {
+        return Ok(());
+    }
+    let parents: Vec<Uuid> = rows.iter().filter_map(|r| r.parent_id).collect();
+    if parents.is_empty() {
+        return Ok(());
+    }
+    let hidden: Vec<Uuid> = sqlx::query_scalar("SELECT id FROM tickets WHERE id = ANY($1) AND board_id = ANY($2)")
+        .bind(&parents)
+        .bind(u.hidden_boards())
+        .fetch_all(&st.db)
+        .await?;
+    for r in rows.iter_mut().filter(|r| r.parent_id.is_some_and(|p| hidden.contains(&p))) {
+        r.parent_number = None;
+        r.parent_subject = None;
+    }
+    Ok(())
 }
 
 fn clean_subject(s: &str) -> ApiResult<String> {
@@ -278,21 +319,32 @@ async fn check_client_links(db: &mut PgConnection, client: Option<Uuid>, site: O
     Ok(())
 }
 
-/// The assignee is an active technician or admin who can see the client.
-async fn check_assignee(db: &mut PgConnection, user: Uuid, client: Option<Uuid>) -> ApiResult<()> {
-    let ok: bool = sqlx::query_scalar(
+/// The assignee is an active technician or admin who can see the client and (a restricted
+/// board) the board.
+async fn check_assignee(db: &mut PgConnection, user: Uuid, client: Option<Uuid>, board: Option<Uuid>) -> ApiResult<()> {
+    let (ok, sees_board): (bool, bool) = sqlx::query_as(
         "SELECT EXISTS (SELECT 1 FROM users u WHERE u.id = $1 AND NOT u.disabled AND u.role IN ('technician', 'admin')
                            AND (u.role = 'admin' OR u.all_clients OR ($2::uuid IS NOT NULL AND EXISTS
-                                (SELECT 1 FROM user_clients uc WHERE uc.user_id = u.id AND uc.client_id = $2))))",
+                                (SELECT 1 FROM user_clients uc WHERE uc.user_id = u.id AND uc.client_id = $2)))),
+                $3::uuid IS NULL OR ticket_board_visible($3, $1)",
     )
     .bind(user)
     .bind(client)
+    .bind(board)
     .fetch_one(&mut *db)
     .await?;
     if !ok {
         return Err(ApiError::BadRequest("assign to an active technician who can see this client".into()));
     }
+    if !sees_board {
+        return Err(ApiError::BadRequest("assign to someone with access to this board".into()));
+    }
     Ok(())
+}
+
+/// The ticket's board.
+async fn board_of(db: &mut PgConnection, ticket: Uuid) -> sqlx::Result<Uuid> {
+    sqlx::query_scalar("SELECT board_id FROM tickets WHERE id = $1").bind(ticket).fetch_one(&mut *db).await
 }
 
 /// The category exists, isn't archived, and it and its parents allow the board.
@@ -335,9 +387,12 @@ async fn check_parent(db: &mut PgConnection, u: &User, child: Option<Uuid>, pare
     if child == Some(parent) {
         return Err(ApiError::BadRequest("a ticket can't be its own parent".into()));
     }
-    let row: Option<(Option<Uuid>, Option<Uuid>, Option<Uuid>)> =
-        sqlx::query_as("SELECT client_id, parent_id, merged_into FROM tickets WHERE id = $1").bind(parent).fetch_optional(&mut *db).await?;
-    let Some((pclient, pparent, merged)) = row else { return Err(ApiError::NotFound("parent ticket")) };
+    let row: Option<(Option<Uuid>, Option<Uuid>, Option<Uuid>, Uuid)> =
+        sqlx::query_as("SELECT client_id, parent_id, merged_into, board_id FROM tickets WHERE id = $1").bind(parent).fetch_optional(&mut *db).await?;
+    let Some((pclient, pparent, merged, pboard)) = row else { return Err(ApiError::NotFound("parent ticket")) };
+    if !u.can_see_board(pboard) {
+        return Err(ApiError::NotFound("parent ticket"));
+    }
     match pclient {
         Some(c) if !u.can_see_client(c) => return Err(ApiError::NotFound("parent ticket")),
         None if u.scope().is_some() => return Err(ApiError::NotFound("parent ticket")),
@@ -389,8 +444,9 @@ fn clean_cc(list: &[String]) -> ApiResult<Vec<String>> {
     crate::tickets::clean_cc(list).map_err(ApiError::BadRequest)
 }
 
-/// Resource ids: deduplicated, at most 20, each an active technician who can see the client.
-async fn check_resources(db: &mut PgConnection, ids: &[Uuid], client: Option<Uuid>) -> ApiResult<Vec<Uuid>> {
+/// Resource ids: deduplicated, at most 20, each an active technician who can see the client
+/// and the board.
+async fn check_resources(db: &mut PgConnection, ids: &[Uuid], client: Option<Uuid>, board: Option<Uuid>) -> ApiResult<Vec<Uuid>> {
     let mut out: Vec<Uuid> = vec![];
     for id in ids {
         if !out.contains(id) {
@@ -401,7 +457,106 @@ async fn check_resources(db: &mut PgConnection, ids: &[Uuid], client: Option<Uui
         return Err(ApiError::BadRequest("at most 20 resources".into()));
     }
     for id in &out {
-        check_assignee(db, *id, client).await?;
+        check_assignee(db, *id, client, board).await?;
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    /// Every file that reads tickets, and how it keeps restricted boards (migration 0059) out.
+    /// A new file that reads `tickets` fails this test until it is added here with its reason,
+    /// so nobody adds a ticket query without thinking about who may see it.
+    const AUDITED: &[(&str, &str)] = &[
+        // Signed-in users and API keys: `board_ok` / `User::hidden_boards` / `visible` / `fetch`.
+        ("api/tickets/mod.rs", "visible, fetch, hide_parent, check_parent, check_assignee"),
+        ("api/tickets/filters.rs", "Where::hide_boards: list, groups, kanban, export"),
+        ("api/tickets/list.rs", "filters; summary counts"),
+        ("api/tickets/kanban.rs", "filters; a hidden board is not found"),
+        ("api/tickets/detail.rs", "fetch; links, merged and children filtered"),
+        ("api/tickets/workspace.rs", "fetch; the contact's and the devices' other tickets filtered"),
+        ("api/tickets/dashboard.rs", "every figure filtered"),
+        ("api/tickets/approvals.rs", "visible; my approvals filtered; the token page is the approver's own link"),
+        ("api/tickets/recurring.rs", "schedules on hidden boards left out; can't target one"),
+        ("api/tickets/rules.rs", "dry run and rule runs filtered"),
+        ("api/tickets/meta.rs", "boards offered are the visible ones; open counts filtered"),
+        ("api/tickets/knowledge.rs", "visible first"),
+        ("api/tickets/bulk.rs", "fetch per ticket, apply"),
+        ("api/tickets/events.rs", "visible / fetch first; mentions must see the board"),
+        ("api/tickets/links.rs", "fetch / visible on both tickets"),
+        ("api/tickets/people.rs", "visible; resources and followers must see the board"),
+        ("api/tickets/presence.rs", "visible; hub events carry the board"),
+        ("api/tickets/tags.rs", "visible first"),
+        ("api/tickets/update.rs", "fetch; can't move to a hidden board; owner must see it"),
+        ("api/tickets/pools.rs", "open counts per member only (no tickets)"),
+        ("api/search.rs", "board_ok"),
+        ("api/reports.rs", "desk totals, breakdowns and the QBR filtered"),
+        ("api/reports/tickets.rs", "BASE filtered"),
+        ("api/docs.rs", "a page's tickets filtered"),
+        ("api/time.rs", "visible on write; entries on hidden tickets left unnamed"),
+        ("api/pm.rs", "schedule entries on hidden tickets left unnamed; tasks show a number only"),
+        ("api/oncall.rs", "pages list filtered"),
+        ("api/fields.rs", "visible first"),
+        ("api/desk.rs", "canned responses: visible first; team open counts only"),
+        ("api/email_settings.rs", "template preview: visible first"),
+        ("api/ticket_templates.rs", "applied to a ticket: visible first"),
+        ("api/servicedesk.rs", "contact and board open counts only; board settings for desk.manage"),
+        ("api/sla.rs", "policy open counts only"),
+        ("api/alerts.rs", "an alert's ticket number only; opening it checks the board"),
+        ("api/billing.rs", "charges and contract bank show a number only"),
+        // Client portal contacts: their own company's tickets, whatever the board.
+        ("api/portal.rs", "client portal: by contact"),
+        ("api/portal/desk.rs", "client portal: by contact"),
+        ("helpdesk_agent.rs", "the device user's own requests"),
+        ("csat.rs", "surveys to the contact"),
+        // Recipients who aren't the caller: `ticket_board_visible(board, user)`.
+        ("push.rs", "ticket_event: no push or mail for someone who can't see the board"),
+        ("email_templates.rs", "people(): staff recipients filtered"),
+        ("email.rs", "staff mail goes through push::ticket_event"),
+        ("webhooks.rs", "the subscription's creator must see the board"),
+        ("ticket_pools.rs", "candidates must see the board"),
+        // System work on a ticket already chosen (no reader): sweepers, rules, mail threading.
+        ("tickets.rs", "system; announce carries the board for the hub"),
+        ("ticket_rules.rs", "system; dry run filtered for the editor"),
+        ("ticket_approvals.rs", "system"),
+        ("sla.rs", "system; channels are chosen per SLA policy"),
+        ("notify.rs", "system; channels are chosen per board or SLA policy"),
+        ("oncall.rs", "system; paging follows the escalation policy"),
+    ];
+
+    fn files(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+        for e in std::fs::read_dir(dir).unwrap() {
+            let p = e.unwrap().path();
+            if p.is_dir() {
+                files(&p, out);
+            } else if p.extension().is_some_and(|x| x == "rs") {
+                out.push(p);
+            }
+        }
+    }
+
+    #[test]
+    fn restricted_boards_are_applied() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut all = vec![];
+        files(&root, &mut all);
+        let mut missing = vec![];
+        for p in all {
+            let text = std::fs::read_to_string(&p).unwrap();
+            if !(text.contains("FROM tickets") || text.contains("JOIN tickets")) {
+                continue;
+            }
+            let rel = p.strip_prefix(&root).unwrap().to_string_lossy().replace('\\', "/");
+            if !AUDITED.iter().any(|(f, _)| *f == rel) {
+                missing.push(rel);
+            }
+        }
+        assert!(missing.is_empty(), "these files read tickets but aren't in AUDITED (check restricted boards, then add them): {missing:?}");
+    }
+
+    #[test]
+    fn board_clause() {
+        assert_eq!(super::board_ok("t", 3), "NOT (t.board_id = ANY($3::uuid[]))");
+        assert_eq!(super::board_visible_to("$2", "u.id"), "ticket_board_visible($2, u.id)");
+    }
 }

@@ -125,13 +125,15 @@ pub async fn search(State(st): State<Arc<AppState>>, u: User, Query(q): Query<Se
     let tickets = sqlx::query_as(AssertSqlSafe(format!(
         "SELECT t.id, t.number, t.subject, c.name AS client_name, bs.name AS status_name
            FROM tickets t JOIN board_statuses bs ON bs.id = t.status_id LEFT JOIN clients c ON c.id = t.client_id
-          WHERE ($2::uuid[] IS NULL OR t.client_id = ANY($2))
+          WHERE ($2::uuid[] IS NULL OR t.client_id = ANY($2)) AND {hidden}
             AND (t.number = $3 OR t.subject ILIKE '%' || $1 || '%' OR t.search @@ websearch_to_tsquery('simple', $1))
-          ORDER BY t.number = $3 DESC NULLS LAST, bs.category IN ('resolved', 'closed'), t.updated_at DESC LIMIT {PER_KIND}"
+          ORDER BY t.number = $3 DESC NULLS LAST, bs.category IN ('resolved', 'closed'), t.updated_at DESC LIMIT {PER_KIND}",
+        hidden = super::tickets::board_ok("t", 4)
     )))
     .bind(&text)
     .bind(&scope)
     .bind(number)
+    .bind(u.hidden_boards())
     .fetch_all(&st.db)
     .await?;
     Ok(Json(Results { agents, clients, sites, scripts, tickets }))

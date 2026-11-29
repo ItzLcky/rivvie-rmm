@@ -669,12 +669,14 @@ pub async fn pages(State(st): State<Arc<AppState>>, u: User, Query(q): Query<Pag
               WHERE ($1::uuid[] IS NULL OR coalesce(al.client_id, t.client_id) = ANY($1))
                 AND ($2::uuid IS NULL OR p.alert_id = $2) AND ($3::uuid IS NULL OR p.ticket_id = $3)
                 AND (NOT $4 OR p.status IN ('held', 'triggered'))
+                AND (t.id IS NULL OR NOT (t.board_id = ANY($5)))
               ORDER BY p.created_at DESC LIMIT 100"
         )))
         .bind(u.scope())
         .bind(q.alert_id)
         .bind(q.ticket_id)
         .bind(active)
+        .bind(u.hidden_boards())
         .fetch_all(&st.db)
         .await?,
     ))

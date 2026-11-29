@@ -30,6 +30,9 @@ pub struct EntryRow {
     ticket_id: Option<Uuid>,
     ticket_number: Option<i64>,
     ticket_subject: Option<String>,
+    /// To leave out the number and subject of a ticket on a restricted board the reader may not see.
+    #[serde(skip)]
+    ticket_board_id: Option<Uuid>,
     project_id: Option<Uuid>,
     project_name: Option<String>,
     work_type_id: Uuid,
@@ -50,7 +53,7 @@ pub struct EntryRow {
 }
 
 const COLS: &str = "e.id, e.user_id, u.name AS user_name, e.client_id, c.name AS client_name, e.ticket_id, t.number AS ticket_number,
-     t.subject AS ticket_subject, e.project_id, p.name AS project_name, e.work_type_id, w.name AS work_type_name, e.started_at, e.ended_at,
+     t.subject AS ticket_subject, t.board_id AS ticket_board_id, e.project_id, p.name AS project_name, e.work_type_id, w.name AS work_type_name, e.started_at, e.ended_at,
      e.minutes, e.billable, e.note, e.coverage, ct.name AS contract_name, e.rate, e.amount, e.invoice_line_id IS NOT NULL AS invoiced,
      (date_trunc('week', e.started_at AT TIME ZONE 'UTC'))::date AS week_start, coalesce(ts.status, 'open') AS week_status
   FROM time_entries e JOIN users u ON u.id = e.user_id JOIN work_types w ON w.id = e.work_type_id
@@ -58,8 +61,13 @@ const COLS: &str = "e.id, e.user_id, u.name AS user_name, e.client_id, c.name AS
   LEFT JOIN contracts ct ON ct.id = e.contract_id
   LEFT JOIN timesheets ts ON ts.user_id = e.user_id AND ts.week_start = (date_trunc('week', e.started_at AT TIME ZONE 'UTC'))::date";
 
-/// Rates and money are for billing people only.
+/// Rates and money are for billing people only. A ticket on a restricted board the reader may
+/// not see is left unnamed (the entry itself still counts: someone's timesheet).
 fn redact(u: &User, mut rows: Vec<EntryRow>) -> Vec<EntryRow> {
+    for r in rows.iter_mut().filter(|r| r.ticket_board_id.is_some_and(|b| !u.can_see_board(b))) {
+        r.ticket_number = None;
+        r.ticket_subject = None;
+    }
     if !u.has(Perm::BillingRead) {
         for r in &mut rows {
             r.rate = None;

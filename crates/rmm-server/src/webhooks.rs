@@ -29,6 +29,11 @@ pub const EVENTS: &[&str] = &[
     "ticket.status_changed",
     "ticket.resolved",
     "ticket.comment",
+    // Ticketing revamp (T6).
+    "ticket.assigned",
+    "ticket.linked",
+    "ticket.approval_requested",
+    "ticket.approval_decided",
     "alert.created",
     "alert.acknowledged",
     "alert.resolved",
@@ -76,8 +81,30 @@ fn ticket_events(kind: &str, public: bool, event_id: i64, body: &str, data: &Val
             }
             out
         }
-        "change" => vec![("ticket.updated", json!({ "change": { "field": data["field"], "from": data["from"], "to": data["to"] } }))],
+        "change" => {
+            let change = json!({ "field": data["field"], "from": data["from"], "to": data["to"] });
+            let mut out = vec![("ticket.updated", json!({ "change": change }))];
+            // A new owner, or resources added or removed.
+            if data["field"] == "assignee" || data["field"] == "resources" {
+                out.push(("ticket.assigned", json!({ "change": change })));
+            }
+            out
+        }
         "agent" | "doc" | "merge" | "split" => vec![("ticket.updated", json!({ "change": { "field": kind, "detail": data } }))],
+        // Linked to (or unlinked from) another ticket: one event on each side.
+        "link" => vec![(
+            "ticket.linked",
+            json!({ "link": { "other_id": data["other_id"], "other_number": data["other_number"], "kind": data["kind"],
+                               "outgoing": data["outgoing"], "linked": data["linked"].as_bool().unwrap_or(true) } }),
+        )],
+        "approval" => {
+            let approval = json!({ "state": data["state"], "step": data["step"], "approval_id": data["approval_id"], "chain": data["chain"], "text": body });
+            match data["state"].as_str() {
+                Some("requested") => vec![("ticket.approval_requested", json!({ "approval": approval }))],
+                Some("approved" | "rejected" | "cancelled") => vec![("ticket.approval_decided", json!({ "approval": approval }))],
+                _ => vec![],
+            }
+        }
         _ => vec![],
     }
 }
@@ -102,7 +129,9 @@ pub async fn ticket_event(
     let subs: Vec<(Uuid, Vec<String>, bool)> = sqlx::query_as(
         "SELECT s.id, s.events, s.internal_notes FROM webhook_subscriptions s
           WHERE s.enabled AND s.events && $1::text[]
-            AND (s.client_id IS NULL OR s.client_id = (SELECT client_id FROM tickets WHERE id = $2))",
+            AND (s.client_id IS NULL OR s.client_id = (SELECT client_id FROM tickets WHERE id = $2))
+            -- A restricted board's tickets go only to subscriptions whose creator may see it.
+            AND ticket_board_visible((SELECT board_id FROM tickets WHERE id = $2), s.created_by)",
     )
     .bind(&names)
     .bind(ticket_id)
@@ -392,6 +421,21 @@ mod tests {
             assert!(ticket_events(k, false, 1, "", &json!({})).is_empty(), "{k}");
         }
         assert!(EVENTS.iter().all(|e| valid_event(e)) && !valid_event("ticket.deleted"));
+    }
+
+    #[test]
+    fn revamp_events() {
+        let names = |kind: &str, data: Value| ticket_events(kind, false, 1, "x", &data).into_iter().map(|e| e.0).collect::<Vec<_>>();
+        assert_eq!(names("change", json!({ "field": "assignee", "from": null, "to": "Ann" })), ["ticket.updated", "ticket.assigned"]);
+        assert_eq!(names("change", json!({ "field": "resources", "from": [], "to": ["Ann"] })), ["ticket.updated", "ticket.assigned"]);
+        assert_eq!(names("link", json!({ "other_id": null, "other_number": 7, "kind": "related", "outgoing": true, "linked": true })), ["ticket.linked"]);
+        let (_, unlinked) = &ticket_events("link", false, 1, "", &json!({ "kind": "blocks", "linked": false }))[0];
+        assert_eq!(unlinked["link"]["linked"], false);
+        assert_eq!(names("approval", json!({ "state": "requested" })), ["ticket.approval_requested"]);
+        for st in ["approved", "rejected", "cancelled"] {
+            assert_eq!(names("approval", json!({ "state": st })), ["ticket.approval_decided"]);
+        }
+        assert!(names("approval", json!({ "state": "pending" })).is_empty());
     }
 
     #[test]

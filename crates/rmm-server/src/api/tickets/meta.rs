@@ -36,6 +36,10 @@ pub struct BoardOut {
     /// New unassigned tickets get an owner from this pool (T3).
     default_pool_id: Option<Uuid>,
     default_pool_name: Option<String>,
+    /// Only admins and the teams and users in `access` see this board's tickets (T6).
+    restricted: bool,
+    /// `{team_ids, user_ids}`.
+    access: Value,
 }
 
 #[derive(Serialize, sqlx::FromRow)]
@@ -61,7 +65,9 @@ pub struct TechOut {
     client_ids: Option<Vec<Uuid>>,
 }
 
-pub async fn boards(db: &sqlx::PgPool, scope: Option<&[Uuid]>) -> sqlx::Result<Vec<BoardOut>> {
+/// The boards `u` may see (with `all`, every board: the desk settings), each with its open
+/// tickets that `u` may see.
+pub async fn boards(db: &sqlx::PgPool, u: &User, all: bool) -> sqlx::Result<Vec<BoardOut>> {
     sqlx::query_as(
         "SELECT b.id, b.name, b.description, b.position,
                 coalesce((SELECT jsonb_agg(jsonb_build_object('id', s.id, 'name', s.name, 'category', s.category, 'position', s.position,
@@ -71,19 +77,25 @@ pub async fn boards(db: &sqlx::PgPool, scope: Option<&[Uuid]>) -> sqlx::Result<V
                                           ORDER BY s.position, s.name) FROM board_statuses s WHERE s.board_id = b.id), '[]') AS statuses,
                 (SELECT count(*) FROM tickets t JOIN board_statuses s ON s.id = t.status_id
                   WHERE t.board_id = b.id AND s.category NOT IN ('resolved', 'closed') AND t.merged_into IS NULL
-                    AND ($1::uuid[] IS NULL OR t.client_id = ANY($1))) AS open_tickets,
+                    AND ($1::uuid[] IS NULL OR t.client_id = ANY($1)) AND NOT (b.id = ANY($2))) AS open_tickets,
                 b.default_team_id, b.notify_channel_ids, b.auto_close_days, b.waiting_remind_days, b.waiting_reminders, b.waiting_close,
-                b.mailbox_id, b.archived, b.default_pool_id, (SELECT p.name FROM assignment_pools p WHERE p.id = b.default_pool_id) AS default_pool_name
-           FROM boards b ORDER BY b.position, lower(b.name)",
+                b.mailbox_id, b.archived, b.default_pool_id, (SELECT p.name FROM assignment_pools p WHERE p.id = b.default_pool_id) AS default_pool_name,
+                b.restricted,
+                jsonb_build_object('team_ids', ARRAY(SELECT a.team_id FROM board_access a WHERE a.board_id = b.id AND a.team_id IS NOT NULL),
+                                   'user_ids', ARRAY(SELECT a.user_id FROM board_access a WHERE a.board_id = b.id AND a.user_id IS NOT NULL)) AS access
+           FROM boards b WHERE $3 OR NOT (b.id = ANY($2)) ORDER BY b.position, lower(b.name)",
     )
-    .bind(scope)
+    .bind(u.scope())
+    .bind(u.hidden_boards())
+    .bind(all)
     .fetch_all(db)
     .await
 }
 
 /// Boards with their statuses, ticket types and the technicians tickets can be assigned to.
 pub async fn meta(State(st): State<Arc<AppState>>, u: User) -> ApiResult<Json<Value>> {
-    let boards = boards(&st.db, u.scope()).await?;
+    // Boards the user may not see aren't offered when creating or moving a ticket.
+    let boards = boards(&st.db, &u, false).await?;
     let types: Vec<TypeOut> = sqlx::query_as("SELECT id, name, position, description, default_board_id, default_priority, template_id, portal_visible, requires_approval, archived
            FROM ticket_types ORDER BY position, lower(name)").fetch_all(&st.db).await?;
     let techs: Vec<TechOut> = sqlx::query_as(

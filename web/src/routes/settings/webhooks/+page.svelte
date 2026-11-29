@@ -35,6 +35,10 @@
 		'ticket.status_changed': 'Ticket status changed',
 		'ticket.resolved': 'Ticket resolved',
 		'ticket.comment': 'Ticket reply or note',
+		'ticket.assigned': 'Ticket owner or resources changed',
+		'ticket.linked': 'Ticket linked to or unlinked from another',
+		'ticket.approval_requested': 'Approval requested on a ticket',
+		'ticket.approval_decided': 'Ticket approval approved, rejected or cancelled',
 		'alert.created': 'Alert opened',
 		'alert.acknowledged': 'Alert acknowledged',
 		'alert.resolved': 'Alert resolved'

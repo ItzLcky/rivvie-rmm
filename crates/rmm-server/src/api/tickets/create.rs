@@ -74,8 +74,10 @@ pub(super) fn initial_priority(given: Option<i16>, impact: Option<i16>, urgency:
     }
 }
 
-async fn default_board(db: &mut PgConnection) -> ApiResult<Uuid> {
-    sqlx::query_scalar("SELECT id FROM boards ORDER BY archived, position, name LIMIT 1")
+/// The first board the user may see.
+async fn default_board(db: &mut PgConnection, u: &User) -> ApiResult<Uuid> {
+    sqlx::query_scalar("SELECT id FROM boards WHERE NOT (id = ANY($1)) ORDER BY archived, position, name LIMIT 1")
+        .bind(u.hidden_boards())
         .fetch_optional(&mut *db)
         .await?
         .ok_or_else(|| ApiError::BadRequest("create a board first (Company settings → Service desk)".into()))
@@ -116,9 +118,9 @@ pub async fn create(State(st): State<Arc<AppState>>, u: User, Json(b): Json<NewT
     }
     check_client_links(&mut tx, b.client_id, b.site_id, b.contact_id).await?;
     if let Some(a) = b.assignee_id {
-        check_assignee(&mut tx, a, b.client_id).await?;
+        check_assignee(&mut tx, a, b.client_id, None).await?;
     }
-    let resources = check_resources(&mut tx, &b.resource_ids, b.client_id).await?;
+    let resources = check_resources(&mut tx, &b.resource_ids, b.client_id, None).await?;
     for agent in &b.agent_ids {
         let c = crate::api::access::agent(&st, &u, *agent).await?;
         if Some(c) != b.client_id {
@@ -137,16 +139,22 @@ pub async fn create(State(st): State<Arc<AppState>>, u: User, Json(b): Json<NewT
         None => None,
     };
     let (type_board, type_priority) = type_defaults.unwrap_or((None, None));
+    // A type's default board the user may not see is passed over; a board they asked for isn't.
+    let type_board = type_board.filter(|b| u.can_see_board(*b));
     let board = match b.board_id.or(type_board) {
         Some(id) => {
             let exists: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM boards WHERE id = $1)").bind(id).fetch_one(&mut *tx).await?;
-            if !exists {
+            if !exists || !u.can_see_board(id) {
                 return Err(ApiError::NotFound("board"));
             }
             id
         }
-        None => default_board(&mut tx).await?,
+        None => default_board(&mut tx, &u).await?,
     };
+    // On a restricted board, the owner and resources must be people who may see it.
+    for a in b.assignee_id.iter().chain(resources.iter()) {
+        check_assignee(&mut tx, *a, b.client_id, Some(board)).await?;
+    }
     let (cat_priority, cat_team) = match b.category_id {
         Some(c) => {
             check_category(&mut tx, c, board).await?;
@@ -273,15 +281,17 @@ pub async fn duplicates(State(st): State<Arc<AppState>>, u: User, Query(q): Quer
                     t.created_at, coalesce(t.contact_id = $3, false) AS same_contact,
                     coalesce(similarity(lower(t.subject), lower($4)), 0) AS score
                {FROM}
-              WHERE {VISIBLE} AND t.merged_into IS NULL AND bs.category NOT IN ('resolved', 'closed') AND t.created_at > now() - interval '7 days'
+              WHERE {VISIBLE} AND {hidden} AND t.merged_into IS NULL AND bs.category NOT IN ('resolved', 'closed') AND t.created_at > now() - interval '7 days'
                 AND ($2::uuid IS NULL OR t.client_id = $2)
                 AND (coalesce(t.contact_id = $3, false) OR ($4::text IS NOT NULL AND similarity(lower(t.subject), lower($4)) >= 0.35))
-              ORDER BY same_contact DESC, score DESC LIMIT 5) x"
+              ORDER BY same_contact DESC, score DESC LIMIT 5) x",
+        hidden = super::board_ok("t", 5)
     )))
     .bind(u.scope())
     .bind(q.client_id)
     .bind(q.contact_id)
     .bind(&subject)
+    .bind(u.hidden_boards())
     .fetch_one(&st.db)
     .await?;
     Ok(Json(rows))

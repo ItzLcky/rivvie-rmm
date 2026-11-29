@@ -443,10 +443,10 @@ pub async fn notify_created(st: &AppState, ticket_id: Uuid) {
 pub async fn announce(st: &AppState, ticket_id: Uuid) {
     // Whatever was committed may have queued webhooks.
     st.notify_wake.notify_one();
-    let client: sqlx::Result<Option<Option<Uuid>>> =
-        sqlx::query_scalar("SELECT client_id FROM tickets WHERE id = $1").bind(ticket_id).fetch_optional(&st.db).await;
-    match client {
-        Ok(Some(client_id)) => st.hub.publish(Event::Ticket { id: ticket_id, client_id }),
+    let row: sqlx::Result<Option<(Option<Uuid>, Uuid)>> =
+        sqlx::query_as("SELECT client_id, board_id FROM tickets WHERE id = $1").bind(ticket_id).fetch_optional(&st.db).await;
+    match row {
+        Ok(Some((client_id, board_id))) => st.hub.publish(Event::Ticket { id: ticket_id, client_id, board_id: Some(board_id) }),
         Ok(None) => {}
         Err(e) => warn!(%ticket_id, "announcing ticket: {e}"),
     }

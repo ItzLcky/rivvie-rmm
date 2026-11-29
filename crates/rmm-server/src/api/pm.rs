@@ -42,10 +42,13 @@ pub struct ScheduleRow {
     project_name: Option<String>,
     client_name: Option<String>,
     notes: String,
+    #[serde(skip)]
+    ticket_board_id: Option<Uuid>,
 }
 
 const SCHEDULE_COLS: &str = "s.id, s.user_id, u.name AS user_name, s.starts_at, s.ends_at, s.title, s.ticket_id, t.number AS ticket_number,
-     t.subject AS ticket_subject, s.project_id, p.name AS project_name, coalesce(tc.name, pc.name) AS client_name, s.notes
+     t.subject AS ticket_subject, s.project_id, p.name AS project_name, coalesce(tc.name, pc.name) AS client_name, s.notes,
+     t.board_id AS ticket_board_id
   FROM schedule_entries s JOIN users u ON u.id = s.user_id LEFT JOIN tickets t ON t.id = s.ticket_id LEFT JOIN clients tc ON tc.id = t.client_id
   LEFT JOIN projects p ON p.id = s.project_id LEFT JOIN clients pc ON pc.id = p.client_id";
 
@@ -61,8 +64,7 @@ pub async fn schedule(State(st): State<Arc<AppState>>, u: User, Query(q): Query<
     if q.to <= q.from || (q.to - q.from).num_days() > 62 {
         return Err(ApiError::BadRequest("choose a range of up to two months".into()));
     }
-    Ok(Json(
-        sqlx::query_as(sqlx::AssertSqlSafe(format!(
+    let mut rows: Vec<ScheduleRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
             "SELECT {SCHEDULE_COLS}
               WHERE s.starts_at < $2 AND s.ends_at > $1 AND ($3::uuid IS NULL OR s.user_id = $3) AND ($4::uuid IS NULL OR s.ticket_id = $4)
                 AND ($5::uuid[] IS NULL OR coalesce(t.client_id, p.client_id) IS NULL OR coalesce(t.client_id, p.client_id) = ANY($5))
@@ -74,8 +76,17 @@ pub async fn schedule(State(st): State<Arc<AppState>>, u: User, Query(q): Query<
         .bind(q.ticket_id)
         .bind(u.scope())
         .fetch_all(&st.db)
-        .await?,
-    ))
+        .await?;
+    // Time booked on a restricted board's ticket stays on the calendar, unnamed.
+    for r in rows.iter_mut().filter(|r| r.ticket_board_id.is_some_and(|b| !u.can_see_board(b))) {
+        r.ticket_number = None;
+        r.ticket_subject = None;
+        r.client_name = None;
+        if r.title.is_empty() {
+            r.title = "Ticket work".into();
+        }
+    }
+    Ok(Json(rows))
 }
 
 #[derive(Deserialize)]

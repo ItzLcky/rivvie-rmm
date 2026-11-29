@@ -47,6 +47,15 @@ export interface BoardOptions {
 	waiting_close: boolean;
 	mailbox_id: string | null;
 	archived: boolean;
+	/** Only admins and the teams and people in `access` see its tickets (T6). Older servers: absent. */
+	restricted?: boolean;
+	access?: BoardAccess;
+}
+
+/** Who besides admins may see a restricted board's tickets. */
+export interface BoardAccess {
+	team_ids: string[];
+	user_ids: string[];
 }
 
 export interface TypeOptions {

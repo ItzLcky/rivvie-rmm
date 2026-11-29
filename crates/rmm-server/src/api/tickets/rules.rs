@@ -203,7 +203,7 @@ pub async fn order_rules(State(st): State<Arc<AppState>>, u: User, Json(b): Json
 pub async fn dry_run_rule(State(st): State<Arc<AppState>>, u: User, Json(mut b): Json<RuleIn>) -> ApiResult<Json<Value>> {
     u.desk_manage()?;
     let rule = b.check()?;
-    let matched = ticket_rules::dry_run(&st, &rule, u.scope()).await.map_err(ApiError::Internal)?;
+    let matched = ticket_rules::dry_run(&st, &rule, &u).await.map_err(ApiError::Internal)?;
     Ok(Json(json!({ "checked": 200, "matched": matched })))
 }
 
@@ -226,11 +226,12 @@ pub async fn rule_runs(State(st): State<Arc<AppState>>, u: User, Path(id): Path<
         sqlx::query_as(
             "SELECT r.id, r.ticket_id, t.number AS ticket_number, r.trigger, r.at, r.ok, r.did, r.error
                FROM ticket_rule_runs r LEFT JOIN tickets t ON t.id = r.ticket_id
-              WHERE r.rule_id = $1 AND ($2::uuid[] IS NULL OR t.client_id = ANY($2) OR r.ticket_id IS NULL)
+              WHERE r.rule_id = $1 AND (r.ticket_id IS NULL OR (($2::uuid[] IS NULL OR t.client_id = ANY($2)) AND NOT (t.board_id = ANY($3))))
               ORDER BY r.at DESC, r.id DESC LIMIT 100",
         )
         .bind(id)
         .bind(u.scope())
+        .bind(u.hidden_boards())
         .fetch_all(&st.db)
         .await?,
     ))

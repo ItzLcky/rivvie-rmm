@@ -790,6 +790,7 @@ mod tests {
             permissions: None,
             session_id: Uuid::nil(),
             api_key: None,
+            hidden_boards: vec![],
         }
     }
 

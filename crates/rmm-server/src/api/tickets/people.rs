@@ -38,7 +38,8 @@ pub async fn put_assignees(State(st): State<Arc<AppState>>, u: User, Path(id): P
     let mut tx = st.db.begin().await?;
     sqlx::query("SELECT 1 FROM tickets WHERE id = $1 FOR UPDATE").bind(id).execute(&mut *tx).await?;
     let owner: Option<Uuid> = sqlx::query_scalar("SELECT assignee_id FROM tickets WHERE id = $1").bind(id).fetch_one(&mut *tx).await?;
-    let want: Vec<Uuid> = check_resources(&mut tx, &b.user_ids, client).await?.into_iter().filter(|x| Some(*x) != owner).collect();
+    let board = super::board_of(&mut tx, id).await?;
+    let want: Vec<Uuid> = check_resources(&mut tx, &b.user_ids, client, Some(board)).await?.into_iter().filter(|x| Some(*x) != owner).collect();
     let had: Vec<Uuid> = sqlx::query_scalar("SELECT user_id FROM ticket_assignees WHERE ticket_id = $1").bind(id).fetch_all(&mut *tx).await?;
     let added: Vec<Uuid> = want.iter().filter(|x| !had.contains(x)).copied().collect();
     let removed: Vec<Uuid> = had.iter().filter(|x| !want.contains(x)).copied().collect();
@@ -74,11 +75,12 @@ pub async fn put_followers(State(st): State<Arc<AppState>>, u: User, Path(id): P
     }
     let mut tx = st.db.begin().await?;
     // Followers are staff who could work the ticket: the same check as an assignee.
+    let board = super::board_of(&mut tx, id).await?;
     let want = {
         let mut v: Vec<Uuid> = vec![];
         for x in &b.user_ids {
             if !v.contains(x) {
-                super::check_assignee(&mut tx, *x, client).await?;
+                super::check_assignee(&mut tx, *x, client, Some(board)).await?;
                 v.push(*x);
             }
         }

@@ -47,8 +47,9 @@ struct Pool {
     last_user_id: Option<Uuid>,
 }
 
-/// The pool's members who could take a ticket of `client` now.
-pub async fn candidates(db: &mut PgConnection, pool_id: Uuid, client: Option<Uuid>) -> sqlx::Result<Vec<Candidate>> {
+/// The pool's members who could take a ticket of `client` on `board` now (a restricted board
+/// only offers those who may see it).
+pub async fn candidates(db: &mut PgConnection, pool_id: Uuid, client: Option<Uuid>, board: Option<Uuid>) -> sqlx::Result<Vec<Candidate>> {
     let rows: Vec<(Uuid, String, i64)> = sqlx::query_as(
         "SELECT u.id, u.name,
                 (SELECT count(*) FROM tickets t JOIN board_statuses s ON s.id = t.status_id
@@ -58,10 +59,12 @@ pub async fn candidates(db: &mut PgConnection, pool_id: Uuid, client: Option<Uui
             AND (NOT p.skip_away OR u.away_until IS NULL OR u.away_until <= now())
             AND (u.role = 'admin' OR u.all_clients OR ($2::uuid IS NOT NULL AND EXISTS
                  (SELECT 1 FROM user_clients uc WHERE uc.user_id = u.id AND uc.client_id = $2)))
+            AND ($3::uuid IS NULL OR ticket_board_visible($3, u.id))
           ORDER BY lower(u.name), u.id",
     )
     .bind(pool_id)
     .bind(client)
+    .bind(board)
     .fetch_all(&mut *db)
     .await?;
     let cap: Option<i32> = sqlx::query_scalar("SELECT max_open FROM assignment_pools WHERE id = $1").bind(pool_id).fetch_optional(&mut *db).await?.flatten();
@@ -74,7 +77,7 @@ pub async fn candidates(db: &mut PgConnection, pool_id: Uuid, client: Option<Uui
 
 /// Picks the owner for a ticket of `client` from the pool and, for round robin, moves the
 /// pool's turn on. `None`: nobody can take it (or the pool is gone).
-pub async fn pick(st: &AppState, db: &mut PgConnection, pool_id: Uuid, client: Option<Uuid>) -> sqlx::Result<Option<Uuid>> {
+pub async fn pick(st: &AppState, db: &mut PgConnection, pool_id: Uuid, client: Option<Uuid>, board: Option<Uuid>) -> sqlx::Result<Option<Uuid>> {
     let Some(p): Option<Pool> = sqlx::query_as(
         "SELECT method, schedule_id, last_user_id FROM assignment_pools WHERE id = $1 FOR UPDATE",
     )
@@ -84,7 +87,7 @@ pub async fn pick(st: &AppState, db: &mut PgConnection, pool_id: Uuid, client: O
     else {
         return Ok(None);
     };
-    let list = candidates(db, pool_id, client).await?;
+    let list = candidates(db, pool_id, client, board).await?;
     let on_call = match (p.method.as_str(), p.schedule_id) {
         ("on_call", Some(s)) => crate::oncall::load_schedule(&st.db, s, Utc::now()).await?.and_then(|s| s.on_call(Utc::now())).map(|w| w.0),
         _ => None,

@@ -134,13 +134,13 @@ async fn workspace(st: &AppState, u: &User, t: &TicketRow) -> ApiResult<Workspac
            coalesce((SELECT jsonb_agg(x ORDER BY x.number) FROM (
                SELECT o.id, o.number, o.subject, s.name AS status_name, s.category AS status_category, l.kind, true AS outgoing
                  FROM ticket_links l JOIN tickets o ON o.id = l.other_id JOIN board_statuses s ON s.id = o.status_id
-                WHERE l.ticket_id = $1 AND ($2::uuid[] IS NULL OR o.client_id = ANY($2))
+                WHERE l.ticket_id = $1 AND ($2::uuid[] IS NULL OR o.client_id = ANY($2)) AND NOT (o.board_id = ANY($3))
                UNION ALL
                SELECT o.id, o.number, o.subject, s.name, s.category, l.kind, false
                  FROM ticket_links l JOIN tickets o ON o.id = l.ticket_id JOIN board_statuses s ON s.id = o.status_id
-                WHERE l.other_id = $1 AND ($2::uuid[] IS NULL OR o.client_id = ANY($2))) x), '[]'),
+                WHERE l.other_id = $1 AND ($2::uuid[] IS NULL OR o.client_id = ANY($2)) AND NOT (o.board_id = ANY($3))) x), '[]'),
            coalesce((SELECT jsonb_agg(jsonb_build_object('id', m.id, 'number', m.number, 'subject', m.subject, 'merged_at', m.updated_at) ORDER BY m.number)
-                       FROM tickets m WHERE m.merged_into = $1), '[]'),
+                       FROM tickets m WHERE m.merged_into = $1 AND NOT (m.board_id = ANY($3))), '[]'),
            coalesce((SELECT jsonb_agg(jsonb_build_object('id', al.id, 'title', al.title, 'severity', al.severity, 'resolved', al.resolved_at IS NOT NULL,
                                                          'hostname', ag.hostname, 'opened_at', al.opened_at) ORDER BY al.opened_at DESC)
                        FROM alerts al LEFT JOIN agents ag ON ag.id = al.agent_id
@@ -149,6 +149,7 @@ async fn workspace(st: &AppState, u: &User, t: &TicketRow) -> ApiResult<Workspac
     )
     .bind(t.id)
     .bind(u.scope())
+    .bind(u.hidden_boards())
     .fetch_one(&mut *db)
     .await?;
     let links = match links {
@@ -256,7 +257,7 @@ pub async fn get(State(st): State<Arc<AppState>>, u: User, Path(id): Path<Uuid>)
                 coalesce((SELECT jsonb_agg(jsonb_build_object('id', c.id, 'number', c.number, 'subject', c.subject, 'status_name', s.name,
                                                               'status_category', s.category, 'assignee_name', u.name) ORDER BY c.number)
                             FROM tickets c JOIN board_statuses s ON s.id = c.status_id LEFT JOIN users u ON u.id = c.assignee_id
-                           WHERE c.parent_id = $1), '[]'),
+                           WHERE c.parent_id = $1 AND NOT (c.board_id = ANY($5))), '[]'),
                 coalesce((SELECT jsonb_agg(jsonb_build_object('id', k.id, 'name', k.name) ORDER BY lower(k.name))
                             FROM contracts k WHERE k.client_id = $3 AND (k.end_date IS NULL OR k.end_date >= current_date OR k.id = $4)), '[]')",
     )
@@ -264,6 +265,7 @@ pub async fn get(State(st): State<Arc<AppState>>, u: User, Path(id): Path<Uuid>)
     .bind(u.id)
     .bind(ticket.client_id)
     .bind(ticket.contract_id)
+    .bind(u.hidden_boards())
     .fetch_one(&st.db)
     .await?;
     let workspace = workspace(&st, &u, &ticket).await?;

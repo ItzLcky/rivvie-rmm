@@ -119,6 +119,10 @@ pub struct User {
     #[sqlx(skip)]
     #[serde(skip)]
     pub api_key: Option<Uuid>,
+    /// Restricted boards this user may not see (empty for admins and for most users): their
+    /// tickets are left out everywhere. Bind as `$n::uuid[]` with [`crate::api::tickets::board_ok`].
+    #[serde(skip)]
+    pub hidden_boards: Vec<Uuid>,
 }
 
 impl User {
@@ -140,6 +144,16 @@ impl User {
     /// Bind this as `$n::uuid[]` in `($n::uuid[] IS NULL OR <client id> = ANY($n))`.
     pub fn scope(&self) -> Option<&[Uuid]> {
         self.client_ids.as_deref()
+    }
+
+    /// Restricted boards whose tickets this user may not see.
+    pub fn hidden_boards(&self) -> &[Uuid] {
+        &self.hidden_boards
+    }
+
+    /// Whether this user may see tickets on the board.
+    pub fn can_see_board(&self, board_id: Uuid) -> bool {
+        !self.hidden_boards.contains(&board_id)
     }
 
     pub fn can_see_client(&self, client_id: Uuid) -> bool {
@@ -285,6 +299,7 @@ macro_rules! user_columns {
             "(", $sso, ") AS sso_session, u.sso_only, ",
             "CASE WHEN u.role = 'admin' OR u.all_clients THEN NULL ",
             "ELSE ARRAY(SELECT uc.client_id FROM user_clients uc WHERE uc.user_id = u.id) END AS client_ids, u.permissions, ",
+            "ARRAY(SELECT hb.id FROM boards hb WHERE hb.restricted AND NOT ticket_board_visible(hb.id, u.id)) AS hidden_boards, ",
             $session_id, " AS session_id"
         )
     };

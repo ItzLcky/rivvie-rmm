@@ -87,8 +87,9 @@ fn leave(map: &mut HashMap<Uuid, Vec<Viewer>>, ticket: Uuid, user: Uuid, now: In
     (out, changed)
 }
 
-fn publish(st: &AppState, ticket: Uuid, client: Option<Uuid>, viewers: &[Viewer]) {
-    st.hub.publish(crate::hub::Event::TicketPresence { id: ticket, client_id: client, viewers: json!(viewers) });
+async fn publish(st: &AppState, ticket: Uuid, client: Option<Uuid>, viewers: &[Viewer]) {
+    let board: Option<Uuid> = sqlx::query_scalar("SELECT board_id FROM tickets WHERE id = $1").bind(ticket).fetch_optional(&st.db).await.ok().flatten();
+    st.hub.publish(crate::hub::Event::TicketPresence { id: ticket, client_id: client, board_id: board, viewers: json!(viewers) });
 }
 
 #[derive(Deserialize)]
@@ -109,7 +110,7 @@ pub async fn presence(State(st): State<Arc<AppState>>, u: User, Path(id): Path<U
     let client = visible(&st, &u, id).await?;
     let (viewers, changed) = beat(&mut PRESENCE.lock().unwrap(), id, u.id, &u.name, state, Instant::now());
     if changed {
-        publish(&st, id, client, &viewers);
+        publish(&st, id, client, &viewers).await;
     }
     Ok(Json(json!({ "viewers": viewers })))
 }
@@ -120,7 +121,7 @@ pub async fn leave_presence(State(st): State<Arc<AppState>>, u: User, Path(id): 
     let client = visible(&st, &u, id).await?;
     let (viewers, changed) = leave(&mut PRESENCE.lock().unwrap(), id, u.id, Instant::now());
     if changed {
-        publish(&st, id, client, &viewers);
+        publish(&st, id, client, &viewers).await;
     }
     Ok(Json(json!({ "viewers": viewers })))
 }

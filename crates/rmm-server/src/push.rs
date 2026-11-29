@@ -350,10 +350,11 @@ pub async fn alert_opened(st: &AppState, alert_id: Uuid) {
 /// whether they still want the email.
 pub async fn ticket_event(st: &AppState, user: Uuid, event: &str, ticket_id: Uuid, what: &str) -> bool {
     type Row = (Option<bool>, Option<bool>, bool, bool, i64, String);
+    // Someone who may not see the ticket's (restricted) board gets neither a push nor the mail.
     let row: Option<Row> = match sqlx::query_as(
         "SELECT p.push, p.email, u.push_hide_details, EXISTS (SELECT 1 FROM push_subscriptions s WHERE s.user_id = u.id), t.number, t.subject
            FROM users u CROSS JOIN tickets t LEFT JOIN user_notification_prefs p ON p.user_id = u.id AND p.event = $3
-          WHERE u.id = $1 AND t.id = $2 AND NOT u.disabled",
+          WHERE u.id = $1 AND t.id = $2 AND NOT u.disabled AND ticket_board_visible(t.board_id, u.id)",
     )
     .bind(user)
     .bind(ticket_id)
@@ -367,7 +368,7 @@ pub async fn ticket_event(st: &AppState, user: Uuid, event: &str, ticket_id: Uui
             return true;
         }
     };
-    let Some((push, email, hide, has_device, number, subject)) = row else { return true };
+    let Some((push, email, hide, has_device, number, subject)) = row else { return false };
     if push.unwrap_or(push_default(event)) && has_device {
         let (t, b) = if hide { ("Ticket update".to_string(), "Open the app to see it.".to_string()) } else { (format!("T-{number} {what}"), subject) };
         queue(st, user, json!({ "title": t, "body": b, "url": format!("/tickets/{ticket_id}"), "tag": format!("ticket-{ticket_id}"), "kind": "ticket" }), false).await;

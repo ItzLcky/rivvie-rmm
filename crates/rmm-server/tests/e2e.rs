@@ -69,6 +69,8 @@
 //! tickets, links, presence, alert notes, context and devices, convert).
 //! `RMM_E2E_ONLY=ticket_portal` runs only the portal, knowledge and reporting section (the request
 //! catalog, the portal ticket page and approvals, article suggestions, the dashboard, ticket analysis).
+//! `RMM_E2E_ONLY=ticket_board_access` runs only the restricted boards section (T6: who gets a
+//! restricted board's tickets, across every surface that reads them).
 //! `RMM_E2E_ONLY=tray` runs only the tray app section (the headless `rmm-agent tray` over a1's
 //! real Unix socket).
 //!
@@ -688,6 +690,11 @@ async fn run(server: &mut Server, db: &sqlx::PgPool, dir: &Path) -> Result<(), S
     }
     if std::env::var("RMM_E2E_ONLY").as_deref() == Ok("ticket_portal") {
         ticket_portal(&url, &admin, db, a_id, b_id).await;
+        a1.kill();
+        return Ok(());
+    }
+    if std::env::var("RMM_E2E_ONLY").as_deref() == Ok("ticket_board_access") {
+        ticket_board_access(&url, &admin, db, a_id).await;
         a1.kill();
         return Ok(());
     }
@@ -1332,6 +1339,7 @@ async fn run(server: &mut Server, db: &sqlx::PgPool, dir: &Path) -> Result<(), S
     ticket_comms(&url, &admin, db, a_id).await;
     ticket_workspace(&url, &admin, db, &id1, a_id, b_id).await;
     ticket_portal(&url, &admin, db, a_id, b_id).await;
+    ticket_board_access(&url, &admin, db, a_id).await;
     if all {
         security(&admin, dir, &id1, &id3).await;
         sensor(&url, &admin, db, dir, &id1, a_id, b_id).await;
@@ -9521,3 +9529,4 @@ include!("e2e_parts/ticket_rules.rs");
 include!("e2e_parts/ticket_views.rs");
 include!("e2e_parts/ticket_comms.rs");
 include!("e2e_parts/ticket_workspace.rs");
+include!("e2e_parts/ticket_board_access.rs");

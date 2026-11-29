@@ -127,6 +127,13 @@ impl Where {
         Self { clauses: vec![VISIBLE.into()], args: vec![Arg::Scope(scope.map(<[Uuid]>::to_vec))] }
     }
 
+    /// Leaves out restricted boards the user may not see (`super::board_ok`).
+    pub(super) fn hide_boards(&mut self, hidden: &[Uuid]) {
+        let n = self.next();
+        self.args.push(Arg::Uuids(hidden.to_vec()));
+        self.and(super::board_ok("t", n));
+    }
+
     /// Adds a parameter; returns its placeholder.
     pub(super) fn bind(&mut self, a: Arg) -> String {
         self.args.push(a);
@@ -556,6 +563,7 @@ fn build_with(scope: Option<&[Uuid]>, user: Uuid, q: &ListQuery, now: DateTime<U
 /// The list's filters for `u`, custom field included.
 pub(super) async fn build(st: &AppState, u: &User, q: &ListQuery) -> ApiResult<Where> {
     let mut w = build_with(u.scope(), u.id, q, Utc::now())?;
+    w.hide_boards(u.hidden_boards());
     if let Some(field) = q.cf {
         custom(st, u, &mut w, field, q.cfv.as_deref()).await?;
     }

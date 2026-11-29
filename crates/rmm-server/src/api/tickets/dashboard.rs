@@ -28,7 +28,7 @@ pub struct DashboardQuery {
     tz: Option<String>,
 }
 
-/// `$1` scope, `$2` the end of today in the viewer's zone. The open, awake tickets with their
+/// `$1` scope, `$2` the end of today in the viewer's zone, `$3` the hidden boards. The open, awake tickets with their
 /// next SLA deadline and whether one was missed.
 fn open_cte() -> String {
     format!(
@@ -39,7 +39,7 @@ fn open_cte() -> String {
                     cardinality(t.sla_breached) > 0 AS breached
                FROM tickets t JOIN board_statuses bs ON bs.id = t.status_id
               WHERE t.merged_into IS NULL AND bs.category NOT IN ('resolved', 'closed') AND (t.follow_up_at IS NULL OR t.follow_up_at <= now())
-                AND ($1::uuid[] IS NULL OR t.client_id = ANY($1))
+                AND ($1::uuid[] IS NULL OR t.client_id = ANY($1)) AND NOT (t.board_id = ANY($3::uuid[]))
          ), m AS (
              SELECT o.*, (o.breached OR o.sla_due < now()) AS breaching,
                     (o.due_at < $2 OR o.sla_due < $2) AS due_today
@@ -82,6 +82,7 @@ pub async fn dashboard(State(st): State<Arc<AppState>>, u: User, Query(q): Query
     )))
     .bind(&scope)
     .bind(end_of_today)
+    .bind(u.hidden_boards())
     .fetch_one(&st.db)
     .await?;
 
@@ -106,6 +107,7 @@ pub async fn dashboard(State(st): State<Arc<AppState>>, u: User, Query(q): Query
     )))
     .bind(&scope)
     .bind(end_of_today)
+    .bind(u.hidden_boards())
     .fetch_one(&st.db)
     .await?;
 
@@ -114,22 +116,24 @@ pub async fn dashboard(State(st): State<Arc<AppState>>, u: User, Query(q): Query
         "SELECT coalesce(jsonb_agg(jsonb_build_object('day', d.day, 'opened', d.opened, 'resolved', d.resolved) ORDER BY d.day), '[]') FROM (
              SELECT g::date AS day,
                     (SELECT count(*) FROM tickets t WHERE t.merged_into IS NULL AND ($1::uuid[] IS NULL OR t.client_id = ANY($1))
-                        AND (t.created_at AT TIME ZONE $3)::date = g::date) AS opened,
+                        AND NOT (t.board_id = ANY($5)) AND (t.created_at AT TIME ZONE $3)::date = g::date) AS opened,
                     (SELECT count(*) FROM tickets t WHERE t.merged_into IS NULL AND ($1::uuid[] IS NULL OR t.client_id = ANY($1))
-                        AND (t.resolved_at AT TIME ZONE $3)::date = g::date) AS resolved
+                        AND NOT (t.board_id = ANY($5)) AND (t.resolved_at AT TIME ZONE $3)::date = g::date) AS resolved
                FROM generate_series($2::date - ($4 - 1), $2::date, interval '1 day') g) d",
     )
     .bind(&scope)
     .bind(today)
     .bind(tz)
     .bind(days)
+    .bind(u.hidden_boards())
     .fetch_one(&st.db)
     .await?;
 
     // SLA attainment and satisfaction over the last 30 days.
     #[allow(clippy::type_complexity)]
     let (respond_met, respond_total, resolve_met, resolve_total, good, bad): (i64, i64, i64, i64, i64, i64) = sqlx::query_as(
-        "WITH t AS (SELECT t.* FROM tickets t WHERE t.merged_into IS NULL AND ($1::uuid[] IS NULL OR t.client_id = ANY($1)))
+        "WITH t AS (SELECT t.* FROM tickets t WHERE t.merged_into IS NULL AND ($1::uuid[] IS NULL OR t.client_id = ANY($1))
+                       AND NOT (t.board_id = ANY($2)))
          SELECT
             (SELECT count(*) FROM t WHERE respond_by IS NOT NULL AND first_response_at IS NOT NULL AND first_response_at <= respond_by
                 AND created_at > now() - interval '30 days'),
@@ -141,6 +145,7 @@ pub async fn dashboard(State(st): State<Arc<AppState>>, u: User, Query(q): Query
             (SELECT count(*) FROM csat_surveys c JOIN t ON t.id = c.ticket_id WHERE c.rating = 'bad' AND c.answered_at > now() - interval '30 days')",
     )
     .bind(&scope)
+    .bind(u.hidden_boards())
     .fetch_one(&st.db)
     .await?;
 

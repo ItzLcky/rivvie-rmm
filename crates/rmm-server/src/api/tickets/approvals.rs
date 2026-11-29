@@ -124,10 +124,12 @@ pub async fn my_approvals(State(st): State<Arc<AppState>>, u: User) -> ApiResult
         "SELECT a.id, t.id, t.number, t.subject, c.name, a.step, a.asked_at
            FROM ticket_approvals a JOIN tickets t ON t.id = a.ticket_id LEFT JOIN clients c ON c.id = t.client_id
           WHERE a.user_id = $1 AND a.state = 'pending' AND a.asked_at IS NOT NULL AND ($2::uuid[] IS NULL OR t.client_id = ANY($2))
+            AND NOT (t.board_id = ANY($3))
           ORDER BY a.asked_at",
     )
     .bind(u.id)
     .bind(u.scope())
+    .bind(u.hidden_boards())
     .fetch_all(&st.db)
     .await?;
     let list: Vec<Value> = rows

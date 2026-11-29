@@ -55,7 +55,7 @@ pub fn refresh_open(st: &Arc<AppState>) {
                 tracing::warn!(ticket = %id, "recomputing SLA: {e}");
             }
         }
-        st.hub.publish(crate::hub::Event::Ticket { id: Uuid::nil(), client_id: None });
+        st.hub.publish(crate::hub::Event::Ticket { id: Uuid::nil(), client_id: None, board_id: None });
     });
 }
 

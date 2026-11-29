@@ -602,21 +602,26 @@ pub fn plan(p: &People, wanted: &[Recipient]) -> Plan {
 
 /// Loads a ticket's people. Inactive technicians are left out.
 pub async fn people(st: &AppState, ticket_id: Uuid) -> Result<People> {
-    let (contact, cc, owner, team): (Option<String>, Vec<String>, Option<Uuid>, Option<Uuid>) = sqlx::query_as(
-        "SELECT coalesce(nullif(co.email, ''), nullif(t.requester_email, '')), t.cc, t.assignee_id, t.team_id
+    let (contact, cc, owner, team, board): (Option<String>, Vec<String>, Option<Uuid>, Option<Uuid>, Uuid) = sqlx::query_as(
+        "SELECT coalesce(nullif(co.email, ''), nullif(t.requester_email, '')), t.cc, t.assignee_id, t.team_id, t.board_id
            FROM tickets t LEFT JOIN contacts co ON co.id = t.contact_id WHERE t.id = $1",
     )
     .bind(ticket_id)
     .fetch_one(&st.db)
     .await?;
-    let active = "SELECT id FROM users WHERE NOT disabled AND id = ANY($1)";
+    // Active staff who may see the ticket's board (a restricted board leaves out the rest).
+    let active = format!(
+        "SELECT id FROM users WHERE NOT disabled AND id = ANY($1) AND {}",
+        crate::api::tickets::board_visible_to("$2", "id")
+    );
+    let active = active.as_str();
     let resources: Vec<Uuid> = sqlx::query_scalar("SELECT user_id FROM ticket_assignees WHERE ticket_id = $1").bind(ticket_id).fetch_all(&st.db).await?;
     let followers: Vec<Uuid> = sqlx::query_scalar("SELECT user_id FROM ticket_followers WHERE ticket_id = $1").bind(ticket_id).fetch_all(&st.db).await?;
     let team: Vec<Uuid> = match team {
         Some(t) => sqlx::query_scalar("SELECT user_id FROM team_members WHERE team_id = $1").bind(t).fetch_all(&st.db).await.unwrap_or_default(),
         None => vec![],
     };
-    let keep = |ids: Vec<Uuid>| async move { sqlx::query_scalar::<_, Uuid>(active).bind(&ids).fetch_all(&st.db).await };
+    let keep = |ids: Vec<Uuid>| async move { sqlx::query_scalar::<_, Uuid>(sqlx::AssertSqlSafe(active)).bind(&ids).bind(board).fetch_all(&st.db).await };
     let mut own: Vec<String> = sqlx::query_scalar("SELECT lower(address) FROM mailboxes").fetch_all(&st.db).await?;
     if let Ok(m) = st.company().smtp_from.parse::<lettre::message::Mailbox>() {
         own.push(m.email.to_string().to_ascii_lowercase());

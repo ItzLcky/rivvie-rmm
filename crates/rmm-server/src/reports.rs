@@ -445,6 +445,7 @@ mod tests {
             permissions: perms.map(|p| p.into_iter().map(String::from).collect()),
             session_id: Uuid::nil(),
             api_key: None,
+            hidden_boards: vec![],
         }
     }
 

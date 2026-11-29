@@ -63,7 +63,7 @@ fn format_of(f: Option<&str>) -> ApiResult<bool> {
 }
 
 /// Mentioned ids: deduplicated, at most 20, each an active technician who can see the client.
-async fn check_mentions(db: &mut sqlx::PgConnection, ids: &[Uuid], client: Option<Uuid>) -> ApiResult<Vec<Uuid>> {
+async fn check_mentions(db: &mut sqlx::PgConnection, ids: &[Uuid], client: Option<Uuid>, board: Uuid) -> ApiResult<Vec<Uuid>> {
     let mut out: Vec<Uuid> = vec![];
     for id in ids {
         if !out.contains(id) {
@@ -74,7 +74,9 @@ async fn check_mentions(db: &mut sqlx::PgConnection, ids: &[Uuid], client: Optio
         return Err(ApiError::BadRequest("at most 20 mentions".into()));
     }
     for id in &out {
-        super::check_assignee(db, *id, client).await.map_err(|_| ApiError::BadRequest("mention an active technician who can see this client".into()))?;
+        super::check_assignee(db, *id, client, Some(board))
+            .await
+            .map_err(|_| ApiError::BadRequest("mention an active technician who can see this ticket".into()))?;
     }
     Ok(out)
 }
@@ -113,7 +115,7 @@ pub async fn add_event(State(st): State<Arc<AppState>>, u: User, Path(id): Path<
         (None, _) => None,
     };
     let mut tx = st.db.begin().await?;
-    let mentions = check_mentions(&mut tx, &b.mentions, cur.client_id).await?;
+    let mentions = check_mentions(&mut tx, &b.mentions, cur.client_id, cur.board_id).await?;
     let mut data = serde_json::Map::new();
     if markdown {
         data.insert("format".into(), json!("md"));
@@ -259,7 +261,7 @@ pub async fn edit_event(State(st): State<Arc<AppState>>, u: User, Path((id, eid)
     }
     let before: Vec<Uuid> = data["mentions"].as_array().into_iter().flatten().filter_map(|v| v.as_str().and_then(|s| Uuid::parse_str(s).ok())).collect();
     let mentions = match &b.mentions {
-        Some(m) => check_mentions(&mut tx, m, cur.client_id).await?,
+        Some(m) => check_mentions(&mut tx, m, cur.client_id, cur.board_id).await?,
         None => before.clone(),
     };
     let mut history = data["history"].as_array().cloned().unwrap_or_default();

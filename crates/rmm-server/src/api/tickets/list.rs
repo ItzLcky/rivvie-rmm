@@ -62,7 +62,8 @@ pub async fn list(
     if let Some((k, id)) = &plan.cursor {
         rows = rows.bind(k).bind(id);
     }
-    let rows = rows.fetch_all(&st.db).await?;
+    let mut rows = rows.fetch_all(&st.db).await?;
+    super::hide_parent(&st, &u, &mut rows).await?;
     let total: i64 = sqlx::query_scalar_with(AssertSqlSafe(paging::count_sql(&filters)), w.pg()).fetch_one(&st.db).await?;
     Ok(Json(plan.finish(rows, |r| (r.sort_key.clone(), r.id.to_string()), total)))
 }
@@ -122,7 +123,7 @@ pub async fn summary(State(st): State<Arc<AppState>>, u: User, Query(q): Query<S
                     bs.category NOT IN ('resolved', 'closed') AS open, (t.follow_up_at IS NULL OR t.follow_up_at <= now()) AS awake,
                     {SLA_NEXT} AS sla_next
                FROM tickets t JOIN board_statuses bs ON bs.id = t.status_id
-              WHERE ($1::uuid[] IS NULL OR t.client_id = ANY($1)) AND t.merged_into IS NULL
+              WHERE ($1::uuid[] IS NULL OR t.client_id = ANY($1)) AND t.merged_into IS NULL AND {hidden}
                 AND ($3::uuid IS NULL OR t.client_id = $3)
                 AND (bs.category NOT IN ('resolved', 'closed') OR coalesce(t.closed_at, t.resolved_at, t.updated_at) > now() - interval '7 days'))
          SELECT count(*) FILTER (WHERE open AND awake),
@@ -138,11 +139,13 @@ pub async fn summary(State(st): State<Arc<AppState>>, u: User, Query(q): Query<S
                 count(*) FILTER (WHERE open AND category <> 'waiting_client' AND sla_paused_at IS NULL AND sla_next < now() + interval '4 hours'),
                 count(*) FILTER (WHERE NOT open),
                 coalesce((SELECT jsonb_object_agg(board_id, n) FROM (SELECT board_id, count(*) AS n FROM base WHERE open AND awake GROUP BY board_id) x), '{{}}')
-           FROM base"
+           FROM base",
+        hidden = super::board_ok("t", 4)
     )))
     .bind(&scope)
     .bind(u.id)
     .bind(q.client_id)
+    .bind(u.hidden_boards())
     .fetch_one(&st.db)
     .await?;
     Ok(Json(json!({

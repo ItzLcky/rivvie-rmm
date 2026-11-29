@@ -23,13 +23,15 @@ use crate::error::{ApiError, ApiResult};
 use crate::pdf::Block;
 use crate::state::AppState;
 
-/// `$1` scope, `$2` client, `$3` from, `$4` to (inclusive): the tickets the report reads, with
+/// `$1` scope, `$2` client, `$3` from, `$4` to (inclusive), `$5` the restricted boards the user
+/// may not see: the tickets the report reads, with
 /// the counts it needs per ticket.
 const BASE: &str = "WITH t AS (
     SELECT t.*, bs.category AS status_category,
            (SELECT count(*) FROM ticket_events e WHERE e.ticket_id = t.id AND e.kind = 'reply' AND e.public AND e.author_id IS NOT NULL) AS replies
       FROM tickets t JOIN board_statuses bs ON bs.id = t.status_id
      WHERE t.merged_into IS NULL AND ($1::uuid[] IS NULL OR t.client_id = ANY($1)) AND ($2::uuid IS NULL OR t.client_id = $2)
+       AND NOT (t.board_id = ANY($5::uuid[]))
        AND (bs.category NOT IN ('resolved', 'closed') OR t.created_at < $4::date + 1 AND coalesce(t.resolved_at, t.closed_at, t.created_at) >= $3)
 ), r AS (
     SELECT * FROM t WHERE resolved_at >= $3 AND resolved_at < $4::date + 1
@@ -57,14 +59,16 @@ pub(crate) async fn build_tickets(st: &AppState, u: &User, client: Option<Uuid>,
         crate::api::access::client(u, c)?;
     }
     let scope = u.scope().map(<[Uuid]>::to_vec);
+    let hidden = u.hidden_boards().to_vec();
     let one = |sql: String| {
-        let scope = scope.clone();
+        let (scope, hidden) = (scope.clone(), hidden.clone());
         async move {
             sqlx::query_scalar::<_, Value>(sqlx::AssertSqlSafe(format!("{BASE} {sql}")))
                 .bind(scope)
                 .bind(client)
                 .bind(from)
                 .bind(to)
+                .bind(hidden)
                 .fetch_one(&st.db)
                 .await
         }

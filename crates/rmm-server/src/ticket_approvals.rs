@@ -98,11 +98,18 @@ async fn resolve(db: &mut PgConnection, ticket_id: Uuid, list: &[ApproverIn]) ->
         let (user_id, contact_id, name, email) = match a.kind.as_str() {
             "user" => {
                 let id = a.user_id.ok_or_else(|| ApiError::BadRequest("choose the approver".into()))?;
-                let row: Option<(String, String)> = sqlx::query_as("SELECT name, email FROM users WHERE id = $1 AND NOT disabled")
-                    .bind(id)
-                    .fetch_optional(&mut *db)
-                    .await?;
-                let (n, e) = row.ok_or_else(|| ApiError::BadRequest("the approver must be an active user".into()))?;
+                let row: Option<(String, String, bool)> = sqlx::query_as(
+                    "SELECT name, email, ticket_board_visible((SELECT board_id FROM tickets WHERE id = $2), id) FROM users WHERE id = $1 AND NOT disabled",
+                )
+                .bind(id)
+                .bind(ticket_id)
+                .fetch_optional(&mut *db)
+                .await?;
+                let (n, e, sees) = row.ok_or_else(|| ApiError::BadRequest("the approver must be an active user".into()))?;
+                // A restricted board: the approver must be someone who may see its tickets.
+                if !sees {
+                    return Err(ApiError::BadRequest(format!("{n} has no access to this ticket's board")));
+                }
                 (Some(id), None, n, e)
             }
             "contact" | "primary_contact" => {

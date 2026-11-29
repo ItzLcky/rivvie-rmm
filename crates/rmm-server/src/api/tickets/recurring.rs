@@ -64,18 +64,23 @@ pub async fn list_schedules(State(st): State<Arc<AppState>>, u: User) -> ApiResu
     u.require(Role::Technician)?;
     Ok(Json(
         sqlx::query_as(sqlx::AssertSqlSafe(format!(
-            "{SELECT} WHERE ($1::uuid[] IS NULL OR s.client_id = ANY($1)) ORDER BY s.enabled DESC, s.next_run_at NULLS LAST, lower(s.name)"
+            "{SELECT} WHERE ($1::uuid[] IS NULL OR s.client_id = ANY($1)) AND (s.board_id IS NULL OR NOT (s.board_id = ANY($2)))
+              ORDER BY s.enabled DESC, s.next_run_at NULLS LAST, lower(s.name)"
         )))
         .bind(u.scope())
+        .bind(u.hidden_boards())
         .fetch_all(&st.db)
         .await?,
     ))
 }
 
 async fn fetch(st: &AppState, u: &User, id: Uuid) -> ApiResult<ScheduleOut> {
-    sqlx::query_as(sqlx::AssertSqlSafe(format!("{SELECT} WHERE s.id = $1 AND ($2::uuid[] IS NULL OR s.client_id = ANY($2))")))
+    sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "{SELECT} WHERE s.id = $1 AND ($2::uuid[] IS NULL OR s.client_id = ANY($2)) AND (s.board_id IS NULL OR NOT (s.board_id = ANY($3)))"
+    )))
         .bind(id)
         .bind(u.scope())
+        .bind(u.hidden_boards())
         .fetch_optional(&st.db)
         .await?
         .ok_or(ApiError::NotFound("recurring ticket"))
@@ -125,6 +130,9 @@ fn utc() -> String {
 
 impl ScheduleIn {
     async fn check(&mut self, st: &AppState, u: &User) -> ApiResult<DateTime<Utc>> {
+        if self.board_id.is_some_and(|b| !u.can_see_board(b)) {
+            return Err(ApiError::NotFound("board"));
+        }
         self.name = self.name.split_whitespace().collect::<Vec<_>>().join(" ");
         if self.name.is_empty() || self.name.chars().count() > 120 {
             return Err(ApiError::Field("name", "a name of 1-120 characters".into()));

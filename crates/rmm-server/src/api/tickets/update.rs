@@ -169,7 +169,8 @@ pub(super) async fn apply(_st: &AppState, u: &User, db: &mut PgConnection, cur: 
         && bid != cur.board_id
     {
         let exists: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM boards WHERE id = $1)").bind(bid).fetch_one(&mut *db).await?;
-        if !exists {
+        // A restricted board the user may not see can't be moved to.
+        if !exists || !u.can_see_board(bid) {
             return Err(ApiError::NotFound("board"));
         }
         let status = match p.status_id {
@@ -250,12 +251,13 @@ pub(super) async fn apply(_st: &AppState, u: &User, db: &mut PgConnection, cur: 
         change(db, id, &author, "type", from, to).await?;
     }
     let mut notify = None;
-    let assignee_now: Option<Uuid> = sqlx::query_scalar("SELECT assignee_id FROM tickets WHERE id = $1").bind(id).fetch_one(&mut *db).await?;
+    let (assignee_now, board_now): (Option<Uuid>, Uuid) =
+        sqlx::query_as("SELECT assignee_id, board_id FROM tickets WHERE id = $1").bind(id).fetch_one(&mut *db).await?;
     if let Some(a) = p.assignee_id
         && a != assignee_now
     {
         if let Some(uid) = a {
-            check_assignee(db, uid, client).await?;
+            check_assignee(db, uid, client, Some(board_now)).await?;
         }
         sqlx::query("UPDATE tickets SET assignee_id = $2 WHERE id = $1").bind(id).bind(a).execute(&mut *db).await?;
         // The owner isn't also a resource.
@@ -263,11 +265,11 @@ pub(super) async fn apply(_st: &AppState, u: &User, db: &mut PgConnection, cur: 
         let (from, to) = (name_of(db, "users", assignee_now).await?, name_of(db, "users", a).await?);
         change(db, id, &author, "assignee", from, to).await?;
         notify = a.filter(|x| *x != u.id);
-    } else if client != cur.client_id
+    } else if (client != cur.client_id || board_now != cur.board_id)
         && let Some(a) = assignee_now
-        && check_assignee(db, a, client).await.is_err()
+        && check_assignee(db, a, client, Some(board_now)).await.is_err()
     {
-        // The assignee can't see the new client.
+        // The assignee can't see the new client, or the (restricted) board it moved to.
         sqlx::query("UPDATE tickets SET assignee_id = NULL WHERE id = $1").bind(id).execute(&mut *db).await?;
         let from = name_of(db, "users", Some(a)).await?;
         change(db, id, &author, "assignee", from, Value::Null).await?;
