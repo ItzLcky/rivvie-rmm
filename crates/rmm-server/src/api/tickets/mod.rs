@@ -387,7 +387,8 @@ async fn check_parent(db: &mut PgConnection, u: &User, child: Option<Uuid>, pare
     if child == Some(parent) {
         return Err(ApiError::BadRequest("a ticket can't be its own parent".into()));
     }
-    let row: Option<(Option<Uuid>, Option<Uuid>, Option<Uuid>, Uuid)> =
+    type ParentRow = (Option<Uuid>, Option<Uuid>, Option<Uuid>, Uuid);
+    let row: Option<ParentRow> =
         sqlx::query_as("SELECT client_id, parent_id, merged_into, board_id FROM tickets WHERE id = $1").bind(parent).fetch_optional(&mut *db).await?;
     let Some((pclient, pparent, merged, pboard)) = row else { return Err(ApiError::NotFound("parent ticket")) };
     if !u.can_see_board(pboard) {

@@ -431,7 +431,7 @@
 				<fieldset>
 					<legend class="label">Announce new tickets on</legend>
 					{#if channels.data?.length}
-						<div class="space-y-1.5">
+						<div class="flex flex-col items-start gap-1.5">
 							{#each channels.data as c (c.id)}
 								<Checkbox
 									checked={board.notify_channel_ids.includes(c.id)}
@@ -458,7 +458,7 @@
 					<Input id="bd-reminders" type="number" min="0" max="5" bind:value={board.waiting_reminders} disabled={!board.waiting_remind_days} />
 				</Field>
 			</div>
-			<div class="space-y-2">
+			<div class="flex flex-col items-start gap-2">
 				<Switch bind:checked={board.waiting_close} disabled={!board.waiting_remind_days}>Resolve the ticket after the last reminder</Switch>
 				<Switch bind:checked={board.archived}>Archived: not offered for new tickets</Switch>
 			</div>
@@ -473,7 +473,7 @@
 						<fieldset>
 							<legend class="text-muted mb-1 text-xs font-medium">Teams</legend>
 							{#if meta.data?.teams.length}
-								<div class="space-y-1.5">
+								<div class="flex flex-col items-start gap-1.5">
 									{#each meta.data.teams as t (t.id)}
 										<Checkbox
 											checked={board.team_ids.includes(t.id)}
@@ -487,7 +487,7 @@
 						</fieldset>
 						<fieldset>
 							<legend class="text-muted mb-1 text-xs font-medium">People</legend>
-							<div class="max-h-48 space-y-1.5 overflow-y-auto">
+							<div class="flex max-h-48 flex-col items-start gap-1.5 overflow-y-auto">
 								{#each meta.data?.technicians ?? [] as u (u.id)}
 									<Checkbox
 										checked={board.user_ids.includes(u.id)}

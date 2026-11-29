@@ -639,6 +639,22 @@ for (const theme of ['light', 'dark'] as const) {
 			await expect(page).toHaveScreenshot(`${theme}-board-status-options.png`);
 			await axe(page);
 		});
+		test('restricted board access', async ({ page }) => {
+			await mockApi(page);
+			await page.goto('/settings/service-desk');
+			await settle(page);
+			await expect(page.getByText('Restricted', { exact: true })).toBeVisible();
+			await page.getByRole('button', { name: 'Edit Alerts' }).click();
+			const dialog = page.getByRole('dialog', { name: 'Edit Alerts' });
+			const restricted = dialog.getByRole('switch', { name: /Restricted/ });
+			await expect(restricted).toBeChecked();
+			await expect(dialog.getByRole('checkbox', { name: 'Terry Tech' })).toBeChecked();
+			await expect(dialog.getByRole('checkbox', { name: 'Dana Admin' })).not.toBeChecked();
+			await restricted.scrollIntoViewIfNeeded();
+			await settle(page);
+			await expect(page).toHaveScreenshot(`${theme}-board-access.png`);
+			await axe(page);
+		});
 		test('ticket types with defaults', async ({ page }) => {
 			await mockApi(page);
 			await page.goto('/settings/service-desk');

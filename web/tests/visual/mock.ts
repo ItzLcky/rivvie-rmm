@@ -519,7 +519,7 @@ const boardStatuses = (b: string) =>
 	);
 const boards = [
 	{ id: 'b-desk', name: 'Service Desk', description: 'Requests and incidents from clients.', position: 0, statuses: boardStatuses('b-desk'), open_tickets: 4, default_team_id: null, notify_channel_ids: [], default_pool_id: 'pool-t1', default_pool_name: 'Tier 1' },
-	{ id: 'b-alerts', name: 'Alerts', description: 'Tickets opened by alert policies.', position: 1, statuses: boardStatuses('b-alerts'), open_tickets: 1, default_team_id: null, notify_channel_ids: [] }
+	{ id: 'b-alerts', name: 'Alerts', description: 'Tickets opened by alert policies.', position: 1, statuses: boardStatuses('b-alerts'), open_tickets: 1, default_team_id: null, notify_channel_ids: [], restricted: true, access: { team_ids: [], user_ids: ['u-2'] } }
 ];
 const ticketTypes = ['Incident', 'Service request', 'Problem', 'Change', 'Alert'].map((name, position) => ({ id: `tt-${position}`, name, position }));
 const contacts = [
