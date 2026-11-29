@@ -63,6 +63,7 @@ enum Key {
     Monitor(Uuid),
     Backups(Uuid),
     Ticket(Uuid),
+    TicketPresence(Uuid),
 }
 
 fn key(ev: &Event) -> Key {
@@ -79,6 +80,7 @@ fn key(ev: &Event) -> Key {
         Event::Monitor { id, .. } => Key::Monitor(*id),
         Event::Backups { agent_id, .. } => Key::Backups(*agent_id),
         Event::Ticket { id, .. } => Key::Ticket(*id),
+        Event::TicketPresence { id, .. } => Key::TicketPresence(*id),
     }
 }
 

@@ -276,8 +276,12 @@ pub async fn receive(st: &AppState, mb: &Mailbox, raw: &[u8]) -> Result<Outcome>
     let smtp_from = st.company().smtp_from.parse::<lettre::message::Mailbox>().ok().map(|m| m.email.to_string().to_ascii_lowercase());
     let reason = if own || from == mb.address || smtp_from.as_deref() == Some(from.as_str()) {
         Some("from one of our own addresses")
+    } else if let Some(r) = automated_reason(&m, &from) {
+        Some(r)
+    } else if blocked(&st.db, &from).await? {
+        Some("blocked sender")
     } else {
-        automated_reason(&m, &from)
+        None
     };
     if let Some(reason) = reason {
         claim("ignored", Some(reason)).execute(&st.db).await?;
@@ -285,11 +289,34 @@ pub async fn receive(st: &AppState, mb: &Mailbox, raw: &[u8]) -> Result<Outcome>
         return Ok(Outcome::Ignored(reason));
     }
 
-    let text = m.body_text(0).map(|t| t.into_owned()).unwrap_or_default();
-    let body: String = strip_quoted(&text).chars().take(MAX_BODY_CHARS).collect();
+    // HTML-only mail keeps its structure as Markdown; text mail stays as written.
+    let html_only = m.text_body().next().is_some_and(|p| matches!(p.kind(), mail_parser::PartKind::Html));
+    let (text, markdown) = if html_only {
+        (m.body_html(0).map(|h| crate::markdown::html_to_text(&h, true)).unwrap_or_default(), true)
+    } else {
+        (m.body_text(0).map(|t| t.into_owned()).unwrap_or_default(), false)
+    };
+    let mut body = strip_quoted(&text);
+    if options(&st.db).await?.email_trim_signatures {
+        body = crate::markdown::trim_signature(&body);
+    }
+    let body: String = body.chars().take(MAX_BODY_CHARS).collect();
+    let mut extra = serde_json::Map::new();
+    if markdown {
+        extra.insert("format".into(), json!("md"));
+    }
+    if !cc.is_empty() {
+        extra.insert("cc".into(), json!(cc));
+    }
+    let parsed = crate::ticket_rules::parse_email(st, mb.id, &from, &to, &subject, &body).await;
+    if let Some(reason) = parsed.drop {
+        claim("ignored", Some(reason)).execute(&st.db).await?;
+        return Ok(Outcome::Ignored(reason));
+    }
 
     let mut tx = st.db.begin().await?;
     let mut client_message = false;
+    let mut from_vendor = false;
     if claim("received", None).execute(&mut *tx).await?.rows_affected() == 0 {
         return Ok(Outcome::Duplicate);
     }
@@ -341,10 +368,20 @@ pub async fn receive(st: &AppState, mb: &Mailbox, raw: &[u8]) -> Result<Outcome>
                 None => None,
             };
             let author = Author { contact_id: contact, name: display_name(&from_name, &from), ..Default::default() };
-            let ev = tickets::add_event(&mut tx, id, "message", true, &author, &body, json!({ "email_id": email_id, "from": from })).await?;
+            // A third party we emailed from the ticket (a vendor) answers internally, unless
+            // they're the contact or copied on the ticket.
+            let vendor = contact.is_none() && forwarded_to(&mut tx, id, &from).await?;
+            let mut data = json!({ "email_id": email_id, "from": from });
+            data.as_object_mut().expect("object").extend(extra.clone());
+            if vendor {
+                data["via"] = json!("forward");
+            }
+            let ev = tickets::add_event(&mut tx, id, "message", !vendor, &author, &body, data).await?;
             client_message = true;
-            // The client answered: back to work.
-            if matches!(category.as_str(), "resolved" | "waiting_client") {
+            from_vendor = vendor;
+            // The client answered: back to work (a vendor's answer ends waiting on the vendor).
+            let reopen = if vendor { category == "waiting_vendor" } else { matches!(category.as_str(), "resolved" | "waiting_client") };
+            if reopen {
                 let board: Uuid = sqlx::query_scalar("SELECT board_id FROM tickets WHERE id = $1").bind(id).fetch_one(&mut *tx).await?;
                 if let Some(s) = tickets::status_of(&mut tx, board, "open").await? {
                     tickets::set_status(&mut tx, id, s, &Author::system("Email")).await?;
@@ -355,7 +392,7 @@ pub async fn receive(st: &AppState, mb: &Mailbox, raw: &[u8]) -> Result<Outcome>
         other => {
             // A new request (or a reply to a closed ticket, which starts a new one).
             let followup = other.map(|(id, _, _)| id);
-            let (client_id, contact_id) = resolve_sender(&mut tx, &from).await?;
+            let (client_id, contact_id) = if parsed.triage { (None, None) } else { resolve_sender(&mut tx, &from).await? };
             let site_id: Option<Uuid> = match contact_id {
                 Some(c) => sqlx::query_scalar("SELECT site_id FROM contacts WHERE id = $1").bind(c).fetch_one(&mut *tx).await?,
                 None => None,
@@ -380,9 +417,25 @@ pub async fn receive(st: &AppState, mb: &Mailbox, raw: &[u8]) -> Result<Outcome>
                 },
             )
             .await?;
+            if !extra.is_empty() {
+                sqlx::query("UPDATE ticket_events SET data = data || $2 WHERE id = $1")
+                    .bind(created.event_id)
+                    .bind(serde_json::Value::Object(extra.clone()))
+                    .execute(&mut *tx)
+                    .await?;
+            }
             (created.id, created.event_id, Outcome::Created(created.id), followup)
         }
     };
+    // Whoever else the sender copied stays copied on our replies.
+    if !cc.is_empty() {
+        let mut skip = vec![from.clone(), mb.address.to_ascii_lowercase()];
+        skip.extend(smtp_from.clone());
+        tickets::merge_cc(&mut tx, ticket_id, &cc, &skip).await?;
+    }
+    if client_message && !from_vendor {
+        tickets::client_wrote(&mut tx, ticket_id).await?;
+    }
     if let Some(prev) = followup_of {
         let n: i64 = sqlx::query_scalar("SELECT number FROM tickets WHERE id = $1").bind(prev).fetch_one(&mut *tx).await?;
         tickets::add_event(&mut tx, ticket_id, "note", false, &Author::system("Email"), &format!("Follow-up to closed ticket T-{n}."), json!({ "ticket_id": prev }))
@@ -395,11 +448,22 @@ pub async fn receive(st: &AppState, mb: &Mailbox, raw: &[u8]) -> Result<Outcome>
         .execute(&mut *tx)
         .await?;
 
-    // Attachments: stored after the event exists so they hang off it.
+    // Attachments: stored after the event exists so they hang off it. Inline images (shown in
+    // the HTML by `cid:`) are kept too, and the Markdown points at them.
     let mut stored = 0;
-    for part in m.attachments() {
+    let mut seen_cid: Vec<String> = vec![];
+    let mut cid_map: Vec<(String, Uuid)> = vec![];
+    let inline_media = m.html_body().chain(m.text_body()).filter(|p| !p.is_text() && p.content_id().is_some());
+    for (part, inline) in m.attachments().map(|p| (p, false)).chain(inline_media.map(|p| (p, true))) {
         if stored >= MAX_ATTACHMENTS {
             break;
+        }
+        let cid = part.content_id().map(|c| c.trim().trim_matches(['<', '>']).to_string()).filter(|c| !c.is_empty());
+        match &cid {
+            Some(c) if seen_cid.contains(c) => continue,
+            Some(c) => seen_cid.push(c.clone()),
+            None if inline => continue,
+            None => {}
         }
         let bytes = part.decoded();
         if bytes.is_empty() || bytes.len() > MAX_ATTACHMENT_BYTES {
@@ -434,9 +498,22 @@ pub async fn receive(st: &AppState, mb: &Mailbox, raw: &[u8]) -> Result<Outcome>
         .execute(&mut *tx)
         .await?;
         stored += 1;
+        if let Some(c) = cid {
+            cid_map.push((c, id));
+        }
+    }
+    if markdown && !cid_map.is_empty() {
+        let mut linked = body.clone();
+        for (c, aid) in &cid_map {
+            linked = linked.replace(&format!("](cid:{})", c.replace(' ', "%20")), &format!("](/api/tickets/{ticket_id}/attachments/{aid}?inline=1)"));
+        }
+        if linked != body {
+            sqlx::query("UPDATE ticket_events SET body = $2 WHERE id = $1").bind(event_id).bind(&linked).execute(&mut *tx).await?;
+        }
     }
     tx.commit().await?;
     info!(mailbox = %mb.name, %from, ?outcome, "inbound email filed");
+    crate::ticket_rules::email_filed(st, &parsed, ticket_id, matches!(outcome, Outcome::Created(_))).await;
 
     if let Outcome::Created(id) = &outcome {
         tickets::notify_created(st, *id).await;
@@ -451,6 +528,26 @@ pub async fn receive(st: &AppState, mb: &Mailbox, raw: &[u8]) -> Result<Outcome>
     }
     tickets::announce(st, ticket_id).await;
     Ok(outcome)
+}
+
+/// Whether mail from `from` is refused: the address or its `*@domain` is on the blocked list.
+pub async fn blocked(db: &sqlx::PgPool, from: &str) -> sqlx::Result<bool> {
+    let domain = from.rsplit_once('@').map(|(_, d)| format!("*@{d}")).unwrap_or_default();
+    sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM blocked_senders WHERE pattern = $1 OR pattern = $2)").bind(from).bind(domain).fetch_one(db).await
+}
+
+/// Whether we emailed `from` from this ticket as a third party, and they aren't one of its
+/// own people (the requester or the CC list).
+async fn forwarded_to(db: &mut sqlx::PgConnection, ticket_id: Uuid, from: &str) -> sqlx::Result<bool> {
+    sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM email_messages WHERE ticket_id = $1 AND direction = 'out' AND purpose = 'forward'
+                         AND ($2 = ANY(to_addrs) OR $2 = ANY(cc_addrs)))
+            AND NOT EXISTS (SELECT 1 FROM tickets WHERE id = $1 AND (lower(requester_email) = $2 OR $2 = ANY(cc)))",
+    )
+    .bind(ticket_id)
+    .bind(from)
+    .fetch_one(&mut *db)
+    .await
 }
 
 fn display_name(name: &str, addr: &str) -> String {
@@ -484,8 +581,8 @@ pub async fn resolve_sender(db: &mut sqlx::PgConnection, from: &str) -> sqlx::Re
 // Outbound
 // ---------------------------------------------------------------------------
 
-/// Where replies go (and, for a Graph mailbox, what sends them): the ticket's mailbox, else
-/// the first enabled one.
+/// Where replies go (and, for a Graph mailbox, what sends them): the given mailbox (the
+/// board's, else the ticket's), else the first enabled one.
 async fn reply_mailbox(db: &sqlx::PgPool, ticket_mailbox: Option<Uuid>) -> sqlx::Result<Option<(Uuid, String)>> {
     sqlx::query_as(
         "SELECT id, address FROM mailboxes WHERE enabled AND (id = $1 OR $1 IS NULL OR NOT EXISTS (SELECT 1 FROM mailboxes WHERE id = $1 AND enabled))
@@ -501,8 +598,14 @@ struct Outgoing<'a> {
     ticket_id: Option<Uuid>,
     event_id: Option<i64>,
     to: Vec<String>,
+    cc: Vec<String>,
+    bcc: Vec<String>,
     subject: String,
     body: String,
+    /// The HTML alternative (already branded, with its footer); `None`: plain text only.
+    html: Option<String>,
+    /// The HTML shows the branding logo as `cid:brand-logo`.
+    logo: bool,
     reply_to: Option<String>,
     in_reply_to: Option<String>,
     references: Vec<String>,
@@ -539,11 +642,18 @@ async fn enqueue(st: &AppState, o: Outgoing<'_>) -> Result<Uuid> {
     let c = st.company();
     let configured = smtp_configured(st) || sends_via_graph(&st.db, o.mailbox_id).await?;
     let brand = crate::branding::resolve(st, o.client_id);
-    let body = with_footer(&o.body, brand.email_footer.as_deref());
+    // Templated mail carries its footer in the layout already.
+    let body = if o.html.is_some() { o.body.clone() } else { with_footer(&o.body, brand.email_footer.as_deref()) };
+    let mut files: Vec<serde_json::Value> = o.files.iter().map(|(n, c, k)| json!({ "name": n, "content_type": c, "key": k })).collect();
+    if o.logo
+        && let Some(key) = brand.image_key(crate::branding::Variant::LogoLight)
+    {
+        files.push(json!({ "name": "logo", "content_type": "image/png", "key": key, "cid": "brand-logo" }));
+    }
     sqlx::query(
         "INSERT INTO email_messages (id, direction, ticket_id, event_id, message_id, in_reply_to, \"references\", from_addr, to_addrs,
-                                     reply_to, subject, body, status, purpose, last_error, mailbox_id, files, from_name)
-         VALUES ($1, 'out', $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)",
+                                     reply_to, subject, body, status, purpose, last_error, mailbox_id, files, from_name, cc_addrs, bcc_addrs, html)
+         VALUES ($1, 'out', $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20)",
     )
     .bind(id)
     .bind(o.ticket_id)
@@ -560,8 +670,11 @@ async fn enqueue(st: &AppState, o: Outgoing<'_>) -> Result<Uuid> {
     .bind(o.purpose)
     .bind((!configured).then_some("no mail server: set one up under Company settings → Notifications"))
     .bind(o.mailbox_id)
-    .bind(serde_json::Value::Array(o.files.iter().map(|(n, c, k)| json!({ "name": n, "content_type": c, "key": k })).collect()))
+    .bind(serde_json::Value::Array(files))
     .bind(&brand.email_from_name)
+    .bind(&o.cc)
+    .bind(&o.bcc)
+    .bind(&o.html)
     .execute(&st.db)
     .await?;
     if configured {
@@ -581,8 +694,9 @@ fn with_footer(body: &str, footer: Option<&str>) -> String {
 /// The thread so far, for In-Reply-To and References: the last message, and up to 20 ids.
 async fn thread_of(db: &sqlx::PgPool, ticket_id: Uuid) -> sqlx::Result<(Option<String>, Vec<String>)> {
     let mut ids: Vec<String> = sqlx::query_scalar(
-        "SELECT message_id FROM (SELECT message_id, created_at FROM email_messages WHERE ticket_id = $1
-                                   ORDER BY created_at DESC LIMIT 20) t ORDER BY created_at",
+        "SELECT message_id FROM (SELECT message_id, created_at FROM email_messages
+                                  WHERE ticket_id = $1 AND purpose IS DISTINCT FROM 'forward'
+                                  ORDER BY created_at DESC LIMIT 20) t ORDER BY created_at",
     )
     .bind(ticket_id)
     .fetch_all(db)
@@ -591,48 +705,111 @@ async fn thread_of(db: &sqlx::PgPool, ticket_id: Uuid) -> sqlx::Result<(Option<S
     Ok((ids.last().cloned(), ids))
 }
 
+/// The service desk's email options (company settings).
+#[derive(Debug, Clone, sqlx::FromRow, serde::Serialize, serde::Deserialize)]
+pub struct EmailOptions {
+    pub email_signature: String,
+    pub email_trim_signatures: bool,
+    pub email_history: bool,
+}
+
+pub async fn options(db: &sqlx::PgPool) -> sqlx::Result<EmailOptions> {
+    sqlx::query_as("SELECT email_signature, email_trim_signatures, email_history FROM company_settings").fetch_one(db).await
+}
+
+/// How many earlier messages a reply quotes.
+const HISTORY: i64 = 5;
+
+/// The conversation before `event_id` that the client saw, newest first.
+async fn history(db: &sqlx::PgPool, ticket_id: Uuid, before: i64) -> sqlx::Result<Vec<crate::email_templates::Earlier>> {
+    let rows: Vec<(String, chrono::DateTime<chrono::Utc>, String, bool)> = sqlx::query_as(
+        "SELECT coalesce(u.name, co.name, nullif(e.author_name, ''), 'Support'), e.created_at, e.body, coalesce(e.data ->> 'format' = 'md', false)
+           FROM ticket_events e LEFT JOIN users u ON u.id = e.author_id LEFT JOIN contacts co ON co.id = e.author_contact_id
+          WHERE e.ticket_id = $1 AND e.id < $2 AND e.public AND e.kind IN ('created', 'reply', 'message', 'resolution') AND e.body <> ''
+          ORDER BY e.id DESC LIMIT $3",
+    )
+    .bind(ticket_id)
+    .bind(before)
+    .bind(HISTORY)
+    .fetch_all(db)
+    .await?;
+    Ok(rows.into_iter().map(|(author, at, body, markdown)| crate::email_templates::Earlier { author, at, body, markdown }).collect())
+}
+
 #[derive(sqlx::FromRow)]
 struct ReplyCtx {
     number: i64,
     subject: String,
     mailbox_id: Option<Uuid>,
     client_id: Option<Uuid>,
-    recipient: Option<String>,
 }
 
-/// Emails a public reply to the ticket's contact (or the unknown sender who opened it).
-/// Returns `None` when there's nobody to send it to.
-pub async fn queue_reply(st: &AppState, ticket_id: Uuid, event_id: i64, body: &str, author: &str) -> Result<Option<Uuid>> {
+/// A client-facing ticket mail: who it goes to and how it threads.
+pub struct ClientMail<'a> {
+    pub to: Vec<String>,
+    pub cc: Vec<String>,
+    pub bcc: Vec<String>,
+    /// The timeline entry it sends (its attachments go along).
+    pub event_id: Option<i64>,
+    pub purpose: &'a str,
+    /// Answer this Message-ID rather than the ticket's last one (the acknowledgement).
+    pub answer: Option<String>,
+    /// Quote the conversation before `event_id` (when the company setting allows).
+    pub history: bool,
+}
+
+/// Queues template `t` (rendered with `vars`) to the ticket's client side: threaded, tagged,
+/// from the board's mailbox (else the ticket's), with the branded layout.
+pub async fn queue_client_template(
+    st: &AppState,
+    ticket_id: Uuid,
+    t: &crate::email_templates::Template,
+    vars: &crate::email_templates::Vars,
+    m: ClientMail<'_>,
+) -> Result<Option<Uuid>> {
+    if m.to.is_empty() {
+        return Ok(None);
+    }
     let c: ReplyCtx = sqlx::query_as(
-        "SELECT t.number, t.subject, t.mailbox_id, t.client_id,
-                coalesce(nullif(co.email, ''), nullif(t.requester_email, '')) AS recipient
-           FROM tickets t LEFT JOIN contacts co ON co.id = t.contact_id WHERE t.id = $1",
+        "SELECT t.number, t.subject, coalesce(b.mailbox_id, t.mailbox_id) AS mailbox_id, t.client_id
+           FROM tickets t JOIN boards b ON b.id = t.board_id WHERE t.id = $1",
     )
     .bind(ticket_id)
     .fetch_one(&st.db)
     .await?;
-    let Some(to) = c.recipient else { return Ok(None) };
-    let (in_reply_to, references) = thread_of(&st.db, ticket_id).await?;
+    let (in_reply_to, references) = match m.answer {
+        Some(a) => (Some(a.clone()), vec![a]),
+        None => thread_of(&st.db, ticket_id).await?,
+    };
     let mailbox = reply_mailbox(&st.db, c.mailbox_id).await?;
-    let prefix = if in_reply_to.is_some() { "Re: " } else { "" };
-    let brand = brand(st);
-    let text = format!(
-        "{REPLY_MARKER}\n\n{body}\n\n{author}\n{brand}\n\n--\nTicket T-{n}: {subject}. Reply to this email to add to it.\n",
-        n = c.number,
-        subject = c.subject
-    );
+    let earlier = match (m.history, m.event_id) {
+        (true, Some(ev)) if options(&st.db).await?.email_history => history(&st.db, ticket_id, ev).await?,
+        _ => vec![],
+    };
+    let logo = crate::branding::resolve(st, c.client_id).image_key(crate::branding::Variant::LogoLight).is_some();
+    let frame = crate::email_templates::Frame { client_id: c.client_id, ticket_id: Some(ticket_id), marker: Some((c.number, &c.subject)), history: &earlier, logo };
+    let r = crate::email_templates::compose(st, t, crate::email_templates::Reader::Client, vars, &frame);
+    let subject = if in_reply_to.is_some() && !r.subject.to_ascii_lowercase().starts_with("re:") && m.purpose == "reply" {
+        format!("Re: {}", r.subject)
+    } else {
+        r.subject.clone()
+    };
     let id = enqueue(
         st,
         Outgoing {
             ticket_id: Some(ticket_id),
-            event_id: Some(event_id),
-            to: vec![to],
-            subject: format!("{prefix}{} [T-{}]", c.subject, c.number),
-            body: text,
+            event_id: m.event_id,
+            to: m.to,
+            cc: m.cc,
+            bcc: m.bcc,
+            subject,
+            body: r.text,
+            html: Some(r.html),
+            logo: r.logo,
             reply_to: mailbox.as_ref().map(|m| m.1.clone()),
             in_reply_to,
             references,
-            purpose: "reply",
+            purpose: m.purpose,
             mailbox_id: mailbox.map(|m| m.0),
             files: vec![],
             client_id: c.client_id,
@@ -640,6 +817,177 @@ pub async fn queue_reply(st: &AppState, ticket_id: Uuid, event_id: i64, body: &s
     )
     .await?;
     Ok(Some(id))
+}
+
+/// The push and preference event for a staff template, and the push's "T-10423 …" phrase.
+fn staff_event(event: &str) -> (&'static str, &'static str) {
+    match event {
+        "assigned" => ("ticket_assigned", "assigned to you"),
+        "client_message" => ("ticket_reply", "new reply"),
+        // Like an assignment: the ticket needs its owner now.
+        "follow_up" => ("ticket_assigned", "follow-up due"),
+        "mention" => ("ticket_mention", "you were mentioned"),
+        "follow" => ("ticket_follow", "new reply"),
+        "sla_warning" => ("sla_warning", "SLA warning"),
+        _ => ("ticket_follow", "updated"),
+    }
+}
+
+/// Queues a template to one technician: a push to their devices if they want one, and the
+/// email unless they turned it off (`pref` overrides the preference event). A no-op without a
+/// mail server or for a disabled user.
+pub async fn queue_staff_template(
+    st: &AppState,
+    ticket_id: Uuid,
+    user_id: Uuid,
+    t: &crate::email_templates::Template,
+    vars: &crate::email_templates::Vars,
+    purpose: &str,
+    pref: Option<&str>,
+) -> Result<Option<Uuid>> {
+    let (ev, what) = staff_event(&t.event);
+    let what = match t.event.as_str() {
+        "sla_warning" => vars.get("sla.summary").map(String::as_str).unwrap_or(what),
+        _ => what,
+    };
+    if !crate::push::ticket_event(st, user_id, pref.unwrap_or(ev), ticket_id, what).await {
+        return Ok(None);
+    }
+    if !smtp_configured(st) {
+        return Ok(None); // nothing to do without a mail server, and no point recording failures
+    }
+    let email: Option<String> =
+        sqlx::query_scalar("SELECT email FROM users WHERE id = $1 AND NOT disabled").bind(user_id).fetch_optional(&st.db).await?;
+    let Some(email) = email else { return Ok(None) };
+    let logo = crate::branding::resolve(st, None).image_key(crate::branding::Variant::LogoLight).is_some();
+    let frame = crate::email_templates::Frame { client_id: None, ticket_id: Some(ticket_id), marker: None, history: &[], logo };
+    let r = crate::email_templates::compose(st, t, crate::email_templates::Reader::Staff, vars, &frame);
+    let id = enqueue(
+        st,
+        // Not part of the client thread: no ticket_id, so replies never answer it.
+        Outgoing { to: vec![email], subject: r.subject, body: r.text, html: Some(r.html), logo: r.logo, purpose, ..Default::default() },
+    )
+    .await?;
+    Ok(Some(id))
+}
+
+/// Sends a staff template by event name, if it's enabled.
+async fn staff_mail(st: &AppState, ticket_id: Uuid, user_id: Uuid, event: &str, extra: &[(&str, String)], purpose: &str) -> Result<()> {
+    let Some(t) = crate::email_templates::load(&st.db, event).await? else { return Ok(()) };
+    if !t.enabled {
+        // Still a push, as before templates could be turned off.
+        let (ev, what) = staff_event(event);
+        crate::push::ticket_event(st, user_id, ev, ticket_id, what).await;
+        return Ok(());
+    }
+    let mut vars = crate::email_templates::ticket_vars(st, ticket_id, None).await?;
+    for (k, v) in extra {
+        vars.insert((*k).to_string(), v.clone());
+    }
+    queue_staff_template(st, ticket_id, user_id, &t, &vars, purpose, None).await?;
+    Ok(())
+}
+
+/// A technician's reply, to the client side.
+pub struct Reply<'a> {
+    pub ticket_id: Uuid,
+    pub event_id: i64,
+    pub body: &'a str,
+    /// The body is Markdown (`data.format = "md"`); otherwise plain text.
+    pub markdown: bool,
+    pub author_id: Option<Uuid>,
+    pub author: &'a str,
+    /// Copy the ticket's CC list.
+    pub cc: bool,
+    /// Blind copies (the resources, when asked).
+    pub bcc: Vec<String>,
+    /// `reply`, or `resolved` for a public resolution.
+    pub template: &'a str,
+}
+
+/// Where a reply went.
+#[derive(Debug, Default, serde::Serialize)]
+pub struct Sent {
+    pub id: Option<Uuid>,
+    pub to: Vec<String>,
+    pub cc: Vec<String>,
+}
+
+/// The signature under a technician's reply: theirs, else the company's, else their name and ours.
+async fn signature(st: &AppState, author_id: Option<Uuid>, author: &str) -> Result<String> {
+    let own: Option<String> = match author_id {
+        Some(u) => sqlx::query_scalar("SELECT signature FROM users WHERE id = $1").bind(u).fetch_optional(&st.db).await?,
+        None => None,
+    };
+    let company = options(&st.db).await?.email_signature;
+    let sig = own.filter(|s| !s.trim().is_empty()).or(Some(company).filter(|s| !s.trim().is_empty()));
+    let vars = crate::email_templates::ticket_vars_minimal(st, author);
+    Ok(match sig {
+        // A signature may use the technician and company variables.
+        Some(s) => crate::email_templates::render(&s, &vars, true),
+        None => format!("{}\\\n{}", crate::markdown::escape(author), crate::markdown::escape(&brand(st))),
+    })
+}
+
+/// Emails a public reply to the ticket's contact (or the unknown sender who opened it) and its
+/// CC list. `to.is_empty()` when there's nobody to send it to.
+pub async fn send_reply(st: &AppState, r: Reply<'_>) -> Result<Sent> {
+    let people = crate::email_templates::people(st, r.ticket_id).await?;
+    let mut wanted = vec![crate::email_templates::Recipient::Audience(crate::email_templates::Audience::Contact)];
+    if r.cc {
+        wanted.push(crate::email_templates::Recipient::Audience(crate::email_templates::Audience::Cc));
+    }
+    let plan = crate::email_templates::plan(&people, &wanted);
+    if plan.to.is_empty() {
+        return Ok(Sent::default());
+    }
+    let Some(t) = crate::email_templates::load(&st.db, r.template).await? else { anyhow::bail!("no template {}", r.template) };
+    let mut vars = crate::email_templates::ticket_vars(st, r.ticket_id, Some(r.author)).await?;
+    let message = if r.markdown { r.body.to_string() } else { crate::email_templates::plain_to_md(r.body) };
+    vars.insert("message".into(), message.clone());
+    if r.template == "resolved" {
+        vars.insert("resolution".into(), message);
+    }
+    vars.insert("signature".into(), signature(st, r.author_id, r.author).await?);
+    // A turned-off reply template can't silence replies: the built-in wording is used.
+    let t = if t.enabled {
+        t
+    } else {
+        let b = crate::email_templates::built_in(r.template).expect("built in");
+        crate::email_templates::Template { event: b.event.into(), subject: b.subject.into(), body_md: b.body.into(), enabled: true }
+    };
+    let bcc: Vec<String> = r.bcc.into_iter().filter(|a| !plan.to.contains(a) && !plan.cc.contains(a)).collect();
+    let id = queue_client_template(
+        st,
+        r.ticket_id,
+        &t,
+        &vars,
+        ClientMail { to: plan.to.clone(), cc: plan.cc.clone(), bcc, event_id: Some(r.event_id), purpose: "reply", answer: None, history: true },
+    )
+    .await?;
+    Ok(Sent { id, to: plan.to, cc: plan.cc })
+}
+
+/// Emails a public reply (plain text) to the ticket's contact and CC list. Returns `None` when
+/// there's nobody to send it to.
+pub async fn queue_reply(st: &AppState, ticket_id: Uuid, event_id: i64, body: &str, author: &str) -> Result<Option<Uuid>> {
+    let author_id: Option<Uuid> = sqlx::query_scalar("SELECT author_id FROM ticket_events WHERE id = $1").bind(event_id).fetch_optional(&st.db).await?.flatten();
+    let s = send_reply(st, Reply { ticket_id, event_id, body, markdown: false, author_id, author, cc: true, bcc: vec![], template: "reply" }).await?;
+    Ok(s.id)
+}
+
+/// Emails the composed text to third parties (a vendor): the `forward` template, tagged with
+/// the ticket so their answer threads back as an internal message.
+/// Who a forward goes to: (To, Cc).
+pub type ForwardTo = (Vec<String>, Vec<String>);
+
+pub async fn queue_forward(st: &AppState, ticket_id: Uuid, event_id: i64, (to, cc): ForwardTo, body_md: &str, author_id: Uuid, author: &str) -> Result<Option<Uuid>> {
+    let Some(t) = crate::email_templates::load(&st.db, "forward").await? else { anyhow::bail!("no forward template") };
+    let mut vars = crate::email_templates::ticket_vars(st, ticket_id, Some(author)).await?;
+    vars.insert("message".into(), body_md.to_string());
+    vars.insert("signature".into(), signature(st, Some(author_id), author).await?);
+    let t = if t.enabled { t } else { crate::email_templates::Template { enabled: true, ..t } };
+    queue_client_template(st, ticket_id, &t, &vars, ClientMail { to, cc, bcc: vec![], event_id: Some(event_id), purpose: "forward", answer: None, history: false }).await
 }
 
 /// "We got your request": once per new emailed ticket, rate-limited per address.
@@ -654,66 +1002,17 @@ async fn queue_acknowledgement(st: &AppState, ticket_id: Uuid, to: &str, in_repl
         info!(%to, "not acknowledging: rate limit");
         return Ok(());
     }
-    let (number, subject, mailbox, client_id): (i64, String, Option<Uuid>, Option<Uuid>) =
-        sqlx::query_as("SELECT number, subject, mailbox_id, client_id FROM tickets WHERE id = $1").bind(ticket_id).fetch_one(&st.db).await?;
-    let brand = brand(st);
-    let mailbox = reply_mailbox(&st.db, mailbox).await?;
-    enqueue(
-        st,
-        Outgoing {
-            ticket_id: Some(ticket_id),
-            event_id: None,
-            to: vec![to.to_string()],
-            subject: format!("Re: {subject} [T-{number}]"),
-            body: format!(
-                "{REPLY_MARKER}\n\nThanks, we've received your request and opened ticket T-{number}. \
-                 We'll be in touch soon. To add anything, reply to this email.\n\n{brand}\n"
-            ),
-            reply_to: mailbox.as_ref().map(|m| m.1.clone()),
-            in_reply_to: Some(in_reply_to.to_string()),
-            references: vec![in_reply_to.to_string()],
-            purpose: "auto_reply",
-            mailbox_id: mailbox.map(|m| m.0),
-            files: vec![],
-            client_id,
-        },
-    )
-    .await?;
-    Ok(())
-}
-
-/// Emails a technician about a ticket: `subject` and `lead` get the ticket's number and
-/// subject appended, and the body links to it. A no-op without a mail server.
-async fn queue_staff(st: &AppState, ticket_id: Uuid, user_id: Uuid, subject: &str, lead: &str, purpose: &str) -> Result<()> {
-    // The person's devices, and whether they still want the email (Account → Notifications).
-    let event = match purpose {
-        "assigned" => "ticket_assigned",
-        "client_message" => "ticket_reply",
-        _ => "sla_warning",
-    };
-    if !crate::push::ticket_event(st, user_id, event, ticket_id, subject).await {
+    let Some(t) = crate::email_templates::load(&st.db, "ticket_created").await? else { return Ok(()) };
+    if !t.enabled {
         return Ok(());
     }
-    if !smtp_configured(st) {
-        return Ok(()); // nothing to do without a mail server, and no point recording failures
-    }
-    let row: Option<(String, i64, String)> = sqlx::query_as(
-        "SELECT u.email, t.number, t.subject FROM users u, tickets t WHERE u.id = $1 AND t.id = $2 AND NOT u.disabled",
-    )
-    .bind(user_id)
-    .bind(ticket_id)
-    .fetch_optional(&st.db)
-    .await?;
-    let Some((email, number, ticket_subject)) = row else { return Ok(()) };
-    enqueue(
+    let vars = crate::email_templates::ticket_vars(st, ticket_id, None).await?;
+    queue_client_template(
         st,
-        Outgoing {
-            to: vec![email],
-            subject: format!("[{}] T-{number} {subject}: {ticket_subject}", brand(st)),
-            body: format!("{lead}\n\nT-{number}: {ticket_subject}\n\n{}/tickets/{ticket_id}\n", st.cfg.public_url),
-            purpose,
-            ..Default::default()
-        },
+        ticket_id,
+        &t,
+        &vars,
+        ClientMail { to: vec![to.to_string()], cc: vec![], bcc: vec![], event_id: None, purpose: "auto_reply", answer: Some(in_reply_to.to_string()), history: false },
     )
     .await?;
     Ok(())
@@ -721,17 +1020,36 @@ async fn queue_staff(st: &AppState, ticket_id: Uuid, user_id: Uuid, subject: &st
 
 /// Tells a technician a ticket was assigned to them.
 pub async fn queue_assigned(st: &AppState, ticket_id: Uuid, user_id: Uuid, by: &str) -> Result<()> {
-    queue_staff(st, ticket_id, user_id, "assigned to you", &format!("{by} assigned this ticket to you."), "assigned").await
+    staff_mail(st, ticket_id, user_id, "assigned", &[("actor.name", by.to_string())], "assigned").await
 }
 
-/// Tells the assignee the client wrote (by email or in the portal).
+/// Tells the owner a snoozed ticket's follow-up time has come.
+pub async fn queue_follow_up(st: &AppState, ticket_id: Uuid, user_id: Uuid) -> Result<()> {
+    staff_mail(st, ticket_id, user_id, "follow_up", &[], "follow_up").await
+}
+
+/// Tells the assignee the client wrote (by email or in the portal), and the resources and
+/// followers that news came in on a ticket they follow.
 pub async fn queue_client_message(st: &AppState, ticket_id: Uuid, from: &str) -> Result<()> {
-    let assignee: Option<Uuid> =
-        sqlx::query_scalar("SELECT assignee_id FROM tickets WHERE id = $1").bind(ticket_id).fetch_optional(&st.db).await?.flatten();
-    match assignee {
-        Some(a) => queue_staff(st, ticket_id, a, "new reply", &format!("{from} replied."), "client_message").await,
-        None => Ok(()),
+    let people = crate::email_templates::people(st, ticket_id).await?;
+    if let Some(a) = people.owner {
+        staff_mail(st, ticket_id, a, "client_message", &[("actor.name", from.to_string())], "client_message").await?;
     }
+    let mut others: Vec<Uuid> = vec![];
+    for u in people.resources.iter().chain(people.followers.iter()) {
+        if Some(*u) != people.owner && !others.contains(u) {
+            others.push(*u);
+        }
+    }
+    for u in others {
+        staff_mail(st, ticket_id, u, "follow", &[("actor.name", from.to_string())], "follow").await?;
+    }
+    Ok(())
+}
+
+/// Tells someone they were mentioned in a note.
+pub async fn queue_mention(st: &AppState, ticket_id: Uuid, user_id: Uuid, by: &str, note_md: &str) -> Result<()> {
+    staff_mail(st, ticket_id, user_id, "mention", &[("actor.name", by.to_string()), ("message", note_md.to_string())], "mention").await
 }
 
 /// Tells the assignee about SLA warnings and breaches on their ticket.
@@ -739,10 +1057,10 @@ pub async fn queue_sla(st: &AppState, ticket_id: Uuid, user_id: Uuid, events: &[
     let breached = events.iter().any(|(_, b)| *b);
     let lines: Vec<String> = events
         .iter()
-        .map(|(k, b)| format!("{}: {}", crate::sla::target_label(k), if *b { "missed" } else { "75% of the time used" }))
+        .map(|(k, b)| crate::markdown::escape(&format!("{}: {}", crate::sla::target_label(k), if *b { "missed" } else { "75% of the time used" })))
         .collect();
-    let subject = if breached { "missed its SLA" } else { "SLA warning" };
-    queue_staff(st, ticket_id, user_id, subject, &lines.join("\n"), "sla").await
+    let summary = if breached { "missed its SLA" } else { "SLA warning" };
+    staff_mail(st, ticket_id, user_id, "sla_warning", &[("sla.summary", summary.into()), ("sla.details", lines.join("\\\n"))], "sla").await
 }
 
 /// A portal sign-in link or invitation.
@@ -830,28 +1148,31 @@ pub async fn queue_staff_note(st: &AppState, user_id: Uuid, subject: &str, body:
     Ok(())
 }
 
-/// "How did we do?" after a ticket is resolved, with one-click links.
-pub async fn queue_survey(st: &AppState, ticket_id: Uuid, to: &str, token: &str) -> Result<()> {
-    let (number, subject, mailbox, client_id): (i64, String, Option<Uuid>, Option<Uuid>) =
-        sqlx::query_as("SELECT number, subject, mailbox_id, client_id FROM tickets WHERE id = $1").bind(ticket_id).fetch_one(&st.db).await?;
-    let brand = brand(st);
-    let base = format!("{}/feedback/{token}", st.cfg.public_url);
-    let mailbox = reply_mailbox(&st.db, mailbox).await?;
+/// A template as previewed in the settings, to the signed-in user.
+pub async fn queue_test(st: &AppState, to: &str, r: crate::email_templates::Rendered) -> Result<Uuid> {
     enqueue(
         st,
-        Outgoing {
-            ticket_id: Some(ticket_id),
-            to: vec![to.to_string()],
-            subject: format!("How did we do? {subject} [T-{number}]"),
-            body: format!(
-                "We've resolved ticket T-{number}: {subject}\n\nHow did we do? One click is enough:\n\nGood: {base}?rating=good\nBad:  {base}?rating=bad\n\nThanks,\n{brand}\n"
-            ),
-            reply_to: mailbox.as_ref().map(|m| m.1.clone()),
-            purpose: "survey",
-            mailbox_id: mailbox.map(|m| m.0),
-            client_id,
-            ..Default::default()
-        },
+        Outgoing { to: vec![to.to_string()], subject: format!("[Test] {}", r.subject), body: r.text, html: Some(r.html), logo: r.logo, purpose: "test", ..Default::default() },
+    )
+    .await
+}
+
+/// "How did we do?" after a ticket is resolved, with one-click links.
+pub async fn queue_survey(st: &AppState, ticket_id: Uuid, to: &str, token: &str) -> Result<()> {
+    let Some(t) = crate::email_templates::load(&st.db, "survey").await? else { return Ok(()) };
+    // The survey is switched on and off in the service desk settings; a turned-off template
+    // falls back to the built-in wording rather than sending nothing.
+    let t = if t.enabled { t } else { crate::email_templates::Template { enabled: true, ..t } };
+    let base = format!("{}/feedback/{token}", st.cfg.public_url);
+    let mut vars = crate::email_templates::ticket_vars(st, ticket_id, None).await?;
+    vars.insert("survey.good_url".into(), format!("{base}?rating=good"));
+    vars.insert("survey.bad_url".into(), format!("{base}?rating=bad"));
+    queue_client_template(
+        st,
+        ticket_id,
+        &t,
+        &vars,
+        ClientMail { to: vec![to.to_string()], cc: vec![], bcc: vec![], event_id: None, purpose: "survey", answer: None, history: false },
     )
     .await?;
     Ok(())
@@ -865,14 +1186,18 @@ pub(crate) fn brand(st: &AppState) -> String {
 #[derive(sqlx::FromRow)]
 struct OutRow {
     id: Uuid,
+    ticket_id: Option<Uuid>,
     event_id: Option<i64>,
     message_id: String,
     in_reply_to: Option<String>,
     references: Vec<String>,
     to_addrs: Vec<String>,
+    cc_addrs: Vec<String>,
+    bcc_addrs: Vec<String>,
     reply_to: Option<String>,
     subject: String,
     body: String,
+    html: Option<String>,
     purpose: Option<String>,
     attempts: i32,
     mailbox_id: Option<Uuid>,
@@ -882,13 +1207,17 @@ struct OutRow {
 
 const OUTBOX_BATCH: i64 = 20;
 
-/// Sends due outbound mail. Returns how many rows it claimed.
+/// Sends due outbound mail (status notifications first become mail). Returns how many rows it claimed.
 pub async fn drain_outbox(st: &AppState) -> Result<usize> {
+    if let Err(e) = crate::email_templates::drain_status_mail(st).await {
+        warn!("status notifications: {e:#}");
+    }
     let due: Vec<OutRow> = sqlx::query_as(
         "UPDATE email_messages SET attempts = attempts + 1, next_attempt_at = now() + interval '10 minutes'
           WHERE id IN (SELECT id FROM email_messages WHERE direction = 'out' AND status = 'pending' AND next_attempt_at <= now()
                         ORDER BY created_at LIMIT $1 FOR UPDATE SKIP LOCKED)
-          RETURNING id, event_id, message_id, in_reply_to, \"references\", to_addrs, reply_to, subject, body, purpose, attempts, mailbox_id, files, from_name",
+          RETURNING id, ticket_id, event_id, message_id, in_reply_to, \"references\", to_addrs, cc_addrs, bcc_addrs, reply_to, subject, body, html,
+                    purpose, attempts, mailbox_id, files, from_name",
     )
     .bind(OUTBOX_BATCH)
     .fetch_all(&st.db)
@@ -922,9 +1251,26 @@ pub async fn drain_outbox(st: &AppState) -> Result<usize> {
     Ok(n)
 }
 
+/// The `cid:att-<id>` attachments an HTML body shows.
+fn inline_ids(html: &str) -> Vec<Uuid> {
+    let mut out = vec![];
+    let mut rest = html;
+    while let Some(p) = rest.find("cid:att-") {
+        let after = &rest[p + 8..];
+        if let Some(id) = after.get(..36).and_then(|s| Uuid::parse_str(s).ok())
+            && !out.contains(&id)
+        {
+            out.push(id);
+        }
+        rest = after;
+    }
+    out
+}
+
 async fn send(st: &AppState, r: &OutRow) -> Result<(), String> {
-    use lettre::message::header::{ContentType, HeaderName, HeaderValue};
     use lettre::message::Mailbox as LMailbox;
+    use lettre::message::header::{ContentType, HeaderName, HeaderValue};
+    use lettre::message::{Attachment, MultiPart, SinglePart};
 
     // A Graph mailbox sends its own mail, from its own address.
     let graph: Option<Mailbox> = match r.mailbox_id {
@@ -951,6 +1297,12 @@ async fn send(st: &AppState, r: &OutRow) -> Result<(), String> {
     for t in &r.to_addrs {
         b = b.to(t.parse().map_err(|_| format!("{t} is not an email address"))?);
     }
+    for t in &r.cc_addrs {
+        b = b.cc(t.parse().map_err(|_| format!("{t} is not an email address"))?);
+    }
+    for t in &r.bcc_addrs {
+        b = b.bcc(t.parse().map_err(|_| format!("{t} is not an email address"))?);
+    }
     if let Some(rt) = r.reply_to.as_deref().and_then(|a| a.parse().ok()) {
         b = b.reply_to(rt);
     }
@@ -962,9 +1314,29 @@ async fn send(st: &AppState, r: &OutRow) -> Result<(), String> {
     }
     if r.purpose.as_deref() == Some("auto_reply") {
         b = b.raw_header(HeaderValue::new(HeaderName::new_from_ascii_str("Auto-Submitted"), "auto-replied".into()));
-    } else if matches!(r.purpose.as_deref(), Some("assigned" | "client_message" | "sla" | "portal_link" | "survey" | "invoice" | "low_balance")) {
+    } else if matches!(
+        r.purpose.as_deref(),
+        Some(
+            "assigned" | "client_message" | "sla" | "portal_link" | "survey" | "invoice" | "low_balance" | "follow_up" | "status" | "reminder"
+                | "approval" | "mention" | "follow"
+        )
+    ) {
         b = b.raw_header(HeaderValue::new(HeaderName::new_from_ascii_str("Auto-Submitted"), "auto-generated".into()));
     }
+    // Images the HTML shows inline: the ticket's own attachments only.
+    let inline_wanted = r.html.as_deref().map(inline_ids).unwrap_or_default();
+    let inline_files: Vec<OutFile> = match (r.ticket_id, inline_wanted.is_empty()) {
+        (Some(t), false) => sqlx::query_as(
+            "SELECT id, name, content_type, storage_key, size, ticket_id FROM ticket_attachments
+              WHERE ticket_id = $1 AND id = ANY($2) AND content_type LIKE 'image/%' ORDER BY created_at",
+        )
+        .bind(t)
+        .bind(&inline_wanted)
+        .fetch_all(&st.db)
+        .await
+        .map_err(|e| e.to_string())?,
+        _ => vec![],
+    };
     // A reply's attachments go with it, up to a total that mail servers accept. The rest
     // become links (chosen by the recorded size, so a large file is never read to find out).
     let mut files: Vec<OutFile> = match r.event_id {
@@ -977,41 +1349,96 @@ async fn send(st: &AppState, r: &OutRow) -> Result<(), String> {
         .map_err(|e| e.to_string())?,
         None => vec![],
     };
+    files.retain(|f| !inline_files.iter().any(|i| i.id == f.id));
+    let mut logo: Option<(String, String)> = None;
     for f in r.files.as_array().into_iter().flatten() {
         if let (Some(n), Some(c), Some(k)) = (f["name"].as_str(), f["content_type"].as_str(), f["key"].as_str()) {
+            if f["cid"].as_str() == Some("brand-logo") {
+                logo = Some((k.to_string(), c.to_string()));
+                continue;
+            }
             // Generated files (invoice PDFs): small, but check the stored size anyway.
             let size = st.storage.size(k).await.map_err(|e| format!("{e:#}"))? as i64;
             files.push(OutFile { id: None, name: n.into(), content_type: c.into(), storage_key: k.into(), size, ticket_id: None });
         }
     }
-    let email = if files.is_empty() {
-        b.header(ContentType::TEXT_PLAIN).body(r.body.clone()).map_err(|e| e.to_string())?
-    } else {
-        use lettre::message::{Attachment, MultiPart, SinglePart};
-        let mut attached = vec![];
-        let mut links = vec![];
-        let mut total = 0i64;
-        for f in files {
-            if total + f.size > MAX_OUTBOUND_ATTACHMENTS as i64 {
-                links.push(f);
-                continue;
+    let mut attached = vec![];
+    let mut links = vec![];
+    let mut total: i64 = inline_files.iter().map(|f| f.size).sum();
+    for f in files {
+        if total + f.size > MAX_OUTBOUND_ATTACHMENTS as i64 {
+            links.push(f);
+            continue;
+        }
+        total += f.size;
+        attached.push(f);
+    }
+    let mut text = r.body.clone();
+    let mut html = r.html.clone();
+    if !links.is_empty() {
+        let to = r.to_addrs.first().map(String::as_str).unwrap_or_default();
+        let section = too_large_section(st, to, &links).await.map_err(|e| format!("{e:#}"))?;
+        if let Some(h) = html.as_mut() {
+            let block = format!("<p style=\"white-space:pre-wrap;font-size:13px\">{}</p>", crate::markdown::esc(section.trim()));
+            match h.rfind("</div></body>") {
+                Some(i) => h.insert_str(i, &block),
+                None => h.push_str(&block),
             }
-            total += f.size;
-            attached.push(f);
         }
-        let mut body = r.body.clone();
-        if !links.is_empty() {
-            let to = r.to_addrs.first().map(String::as_str).unwrap_or_default();
-            body.push_str(&too_large_section(st, to, &links).await.map_err(|e| format!("{e:#}"))?);
-            info!(email = %r.id, files = links.len(), "attachments too large to email; sent as links");
+        text.push_str(&section);
+        info!(email = %r.id, files = links.len(), "attachments too large to email; sent as links");
+    }
+    let body_part = match html {
+        None => None,
+        Some(h) => {
+            let mut related = vec![];
+            for f in &inline_files {
+                let bytes = st.storage.get(&f.storage_key).await.map_err(|e| format!("{e:#}"))?;
+                let ct = ContentType::parse(&f.content_type).unwrap_or(ContentType::parse("application/octet-stream").expect("valid"));
+                related.push(Attachment::new_inline_with_name(format!("att-{}", f.id.unwrap_or_default()), f.name.clone()).body(bytes, ct));
+            }
+            if let Some((key, _)) = &logo {
+                match st.storage.get(key).await {
+                    Ok(bytes) => {
+                        let ct = match crate::branding::sniff(&bytes) {
+                            Some(crate::branding::Format::Jpeg) => "image/jpeg",
+                            _ => "image/png",
+                        };
+                        related.push(Attachment::new_inline("brand-logo".into()).body(bytes, ContentType::parse(ct).expect("valid")));
+                    }
+                    Err(e) => warn!(email = %r.id, "branding logo for an email: {e:#}"),
+                }
+            }
+            // The logo is gone from storage: don't show a broken image.
+            let logo_sent = related.len() > inline_files.len();
+            let h = if logo_sent { h } else { h.replace("<img src=\"cid:brand-logo\" alt=\"\" style=\"max-height:40px;max-width:200px\">", "") };
+            let alt = MultiPart::alternative().singlepart(SinglePart::plain(text.clone()));
+            Some(if related.is_empty() {
+                alt.singlepart(SinglePart::html(h))
+            } else {
+                let mut rel = MultiPart::related().singlepart(SinglePart::html(h));
+                for p in related {
+                    rel = rel.singlepart(p);
+                }
+                alt.multipart(rel)
+            })
         }
-        let mut parts = MultiPart::mixed().singlepart(SinglePart::plain(body));
-        for f in attached {
-            let bytes = st.storage.get(&f.storage_key).await.map_err(|e| format!("{e:#}"))?;
-            let ct = ContentType::parse(&f.content_type).unwrap_or(ContentType::parse("application/octet-stream").expect("valid"));
-            parts = parts.singlepart(Attachment::new(f.name).body(bytes, ct));
+    };
+    let email = match (body_part, attached.is_empty()) {
+        (None, true) => b.header(ContentType::TEXT_PLAIN).body(text).map_err(|e| e.to_string())?,
+        (Some(alt), true) => b.multipart(alt).map_err(|e| e.to_string())?,
+        (body, false) => {
+            let mut parts = match body {
+                Some(alt) => MultiPart::mixed().multipart(alt),
+                None => MultiPart::mixed().singlepart(SinglePart::plain(text)),
+            };
+            for f in attached {
+                let bytes = st.storage.get(&f.storage_key).await.map_err(|e| format!("{e:#}"))?;
+                let ct = ContentType::parse(&f.content_type).unwrap_or(ContentType::parse("application/octet-stream").expect("valid"));
+                parts = parts.singlepart(Attachment::new(f.name).body(bytes, ct));
+            }
+            b.multipart(parts).map_err(|e| e.to_string())?
         }
-        b.multipart(parts).map_err(|e| e.to_string())?
     };
     match (mailer, graph) {
         (Some(m), _) => {

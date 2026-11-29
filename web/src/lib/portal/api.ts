@@ -37,6 +37,7 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
 export const portal = {
 	get: <T>(p: string) => request<T>('GET', `/portal${p}`),
 	post: <T>(p: string, b: unknown = {}) => request<T>('POST', `/portal${p}`, b),
+	put: <T>(p: string, b: unknown) => request<T>('PUT', `/portal${p}`, b),
 	/** Multipart upload; the browser sets the content type. */
 	form: <T>(p: string, f: FormData) => request<T>('POST', `/portal${p}`, f)
 };

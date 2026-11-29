@@ -9,7 +9,7 @@ Contents: [Before you start](#before-you-start) · [Install](#install) · [TLS a
 proxy](#tls-and-the-reverse-proxy) · [Secrets to keep safe](#secrets-to-keep-safe) · [Sizing](#sizing) ·
 [Environment variable reference](#environment-variable-reference) · [Backups and
 restore](#backups-and-restore) · [Monitoring](#monitoring) · [Upgrades](#upgrades) ·
-[First clients and agents](#first-clients-and-agents)
+[First clients and agents](#first-clients-and-agents) · [The service desk](#the-service-desk)
 
 ## Before you start
 
@@ -256,9 +256,11 @@ that fails to parse falls back to its default.
 QuickBooks and Xero redirect to `<RMM_PUBLIC_URL>/api/billing/accounting/qbo/callback` (and
 `/xero/callback`): register that in the provider's developer portal.
 
-`RMM_SLA_SWEEP_SECS` (default 30), `RMM_ONCALL_MINUTE_SECS` (default 60: how many seconds
-one minute of escalation delay lasts) and `RMM_LOCALADMIN_TICK_SECS` (default 60: how often due
-local admin rotations are sent) exist for tests; leave them alone.
+`RMM_SLA_SWEEP_SECS` (default 30), `RMM_RULES_SWEEP_SECS` (default 60: the ticket rules'
+time triggers, waiting-on-client reminders and recurring tickets), `RMM_ONCALL_MINUTE_SECS`
+(default 60: how many seconds one minute of escalation delay lasts) and
+`RMM_LOCALADMIN_TICK_SECS` (default 60: how often due local admin rotations are sent) exist for
+tests; leave them alone.
 
 **Compose-only** (`deploy/.env`): `RMM_DOMAIN`, `POSTGRES_PASSWORD`, `BACKUP_KEEP_DAYS`,
 `BACKUP_INTERVAL_HOURS`. The Arcane stack also takes `RMM_TAG` (image tag), `RMM_PORT` (published
@@ -403,6 +405,41 @@ server URL and a dedicated token baked in (for Group Policy, Intune or other dep
 The README's [Installing an agent](../README.md#deploying) covers the options. Set up the
 [policies](../README.md#policies) your fleet should have, and an alert notification channel
 (Company settings → Notifications), before enrolling many machines.
+
+## The service desk
+
+Ticket settings are under Company settings → **Service desk** (boards, statuses, types,
+categories, teams, canned responses, templates and the portal, with Rules, Assignment,
+Transitions and Request catalog beside them) and Company settings → **Email** (templates, status
+mail, signatures, inbound options and blocked senders). Admins can change them; to let a service
+manager do it without making them an admin, give them the `desk.manage` permission (Company
+settings → Users).
+
+- **Mail.** Ticket mail goes out as HTML with a plain-text part, wrapped in your branding, from
+  the board's reply mailbox (else the mailbox the ticket came in on). Every message's wording is a
+  template you can edit, preview against a real ticket and reset to the built-in text. Status mail
+  decides who hears about a status change (each resolved status tells the contact to start with).
+  Sender blocking takes addresses and `*@domain`; blocked mail never opens a ticket.
+- **Rules** run right after a change and, for elapsed-time triggers, once a minute. A rule's
+  actions never set off other rules. Each rule has a dry run against the last 200 tickets and a
+  run log of the last 30 days. The seeded rules are switched off.
+- **Waiting on the client and auto-close** are per board: reminders after N days, up to a number
+  of times, then resolve if you choose; resolved tickets close after the board's days (else
+  `RMM_TICKET_CLOSE_DAYS`, 7 days).
+- **Approvals** email each approver one-click links that work for 14 days, once. The links use
+  `RMM_PUBLIC_URL`, so it must be the address people reach the dashboard on.
+- **Recurring tickets** (Tickets → Recurring) open on a cron schedule in the time zone you give,
+  optionally ahead of time.
+- **Restricted boards.** Edit a board and turn on **Restricted** under Access, then pick the
+  teams and people who may see it. Everyone else, admins aside, gets nothing from that board: not
+  in lists, counts, search, reports, the dashboard, notifications, email, Web Push, webhooks
+  (a subscription only gets them if the admin who made it may see the board) or the API (a key
+  sees what its owner sees). Its tickets can only be given to, followed by or mention people who
+  may see it. Client portal contacts still see their own company's tickets whatever the board.
+  Not covered: notification channels you pick for the board or its SLA policy, and on-call paging
+  for P1 tickets, go where you set them up to, so choose channels only the board's people read.
+- **Client limits** still apply on top: a technician limited to some clients never sees other clients' tickets;
+  triage tickets (no client yet) are for people who see every client.
 
 ## On-call, text messages and push
 

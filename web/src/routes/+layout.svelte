@@ -40,8 +40,12 @@
 			page.url.pathname.startsWith('/dev/') ||
 			page.url.pathname === '/portal' ||
 			page.url.pathname.startsWith('/portal/') ||
-			page.url.pathname.startsWith('/feedback/')
+			page.url.pathname.startsWith('/feedback/') ||
+			page.url.pathname.startsWith('/approve/')
 	);
+
+	// The service desk wallboard (T5): signed in as usual, but without the app's chrome.
+	const wallboard = $derived(page.url.pathname === '/tickets/dashboard' && page.url.searchParams.get('wall') === '1');
 
 	$effect(() => loadCompany());
 
@@ -150,6 +154,8 @@
 <Tooltip.Provider delayDuration={300}>
 	{#if bare}
 		{@render children()}
+	{:else if session.user && wallboard}
+		<main id="main">{@render children()}</main>
 	{:else if session.user}
 		<a href="#main" class="bg-accent text-on-accent sr-only z-[80] rounded-md px-3 py-2 focus:not-sr-only focus:fixed focus:top-2 focus:left-2">Skip to content</a>
 		<div class="flex min-h-dvh" style={standalone ? '--bottom-bar: calc(3.5rem + env(safe-area-inset-bottom))' : undefined}>

@@ -232,7 +232,7 @@ export interface TicketRef {
 }
 
 /** The reports a schedule can send (`report_schedules.report`). */
-export type ScheduledReport = 'service_desk' | 'utilisation' | 'profitability' | 'qbr';
+export type ScheduledReport = 'service_desk' | 'utilisation' | 'profitability' | 'qbr' | 'tickets';
 export type ScheduleRange = 'last_week' | 'last_month' | 'last_quarter' | 'last_30_days';
 
 export interface ReportSchedule {

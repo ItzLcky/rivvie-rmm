@@ -146,7 +146,7 @@ async fn clean(st: &AppState, u: &User, owner: &User, b: Body) -> ApiResult<Clea
     if name.is_empty() || name.chars().count() > 200 {
         return Err(bad("give the schedule a name (up to 200 characters)"));
     }
-    let kind = Kind::parse(&b.report).ok_or_else(|| bad("report must be service_desk, utilisation, profitability or qbr"))?;
+    let kind = Kind::parse(&b.report).ok_or_else(|| bad("report must be service_desk, utilisation, profitability, qbr or tickets"))?;
     match kind {
         Kind::Qbr if b.client_id.is_none() => return Err(bad("a QBR is for one client: pick it")),
         Kind::Utilisation | Kind::Profitability if b.client_id.is_some() => {

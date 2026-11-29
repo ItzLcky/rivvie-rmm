@@ -46,7 +46,8 @@ export type Permission =
 	| 'audit.read'
 	| 'oncall.manage'
 	| 'identity.read'
-	| 'identity.manage';
+	| 'identity.manage'
+	| 'desk.manage';
 
 /** Holds a named permission (the server sends the effective set; older servers: role defaults). */
 export function allowed(perm: Permission): boolean {

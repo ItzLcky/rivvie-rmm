@@ -3,7 +3,7 @@
  * the events they show instead of polling; while the stream is down they fall back to
  * polling (see `liveReload`).
  */
-import type { Metrics } from './types';
+import type { Metrics, PresenceViewer } from './types';
 
 export type LiveEvent =
 	| { type: 'hello' }
@@ -18,7 +18,8 @@ export type LiveEvent =
 	| { type: 'security'; agent_id: string }
 	| { type: 'monitor'; id: string }
 	| { type: 'backups'; agent_id: string }
-	| { type: 'ticket'; id: string };
+	| { type: 'ticket'; id: string }
+	| { type: 'ticket_presence'; id: string; viewers: PresenceViewer[] };
 
 export const live = $state<{ status: 'connecting' | 'live' | 'offline' }>({ status: 'connecting' });
 

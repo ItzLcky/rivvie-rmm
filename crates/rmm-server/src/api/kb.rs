@@ -28,10 +28,16 @@ pub struct Article {
     updated_by_name: Option<String>,
     created_at: DateTime<Utc>,
     updated_at: DateTime<Utc>,
+    /// Tickets it was linked or pasted into (T5).
+    uses: i64,
+    /// Times a client opened it from the portal's suggestions while writing a request.
+    suggested: i64,
 }
 
 const COLS: &str = "a.id, a.title, a.category, a.public, a.client_id, c.name AS client_name, left(a.body, 240) AS excerpt,
-     u.name AS updated_by_name, a.created_at, a.updated_at
+     u.name AS updated_by_name, a.created_at, a.updated_at,
+     (SELECT count(DISTINCT k.ticket_id) FROM kb_article_uses k WHERE k.article_id = a.id AND k.kind IN ('link', 'content')) AS uses,
+     (SELECT count(*) FROM kb_article_uses k WHERE k.article_id = a.id AND k.kind = 'suggested') AS suggested
   FROM kb_articles a LEFT JOIN clients c ON c.id = a.client_id LEFT JOIN users u ON u.id = a.updated_by";
 
 #[derive(Deserialize)]
@@ -161,4 +167,57 @@ pub async fn remove(State(st): State<Arc<AppState>>, u: User, Path(id): Path<Uui
     sqlx::query("DELETE FROM kb_articles WHERE id = $1").bind(id).execute(&st.db).await?;
     auth::audit(&st.db, Some(u.id), "kb.delete", Some(("kb_article", id)), json!({})).await;
     Ok(Json(json!({ "ok": true })))
+}
+
+/// Words too common to say what an article is about.
+const STOP: &[&str] = &[
+    "the", "and", "for", "are", "but", "not", "you", "all", "any", "can", "had", "her", "was", "one", "our", "out", "has", "have", "him",
+    "his", "how", "its", "may", "new", "now", "see", "who", "did", "get", "got", "let", "too", "use", "with", "this", "that", "from",
+    "they", "will", "what", "when", "your", "into", "just", "been", "than", "then", "them", "there", "their", "were", "which", "would",
+    "could", "should", "about", "does", "doesn", "isn", "don", "won", "didn", "wasn", "aren", "please", "help", "need", "issue", "problem", "thanks",
+];
+
+/// A `to_tsquery('simple', ...)` matching any meaningful word of `text` (longer words also as
+/// prefixes, so "print" finds "printer"), for "articles like this". `None` when nothing is left.
+pub(crate) fn any_words(text: &str) -> Option<String> {
+    let mut words: Vec<String> = vec![];
+    for w in text.split(|c: char| !c.is_alphanumeric()) {
+        let w = w.to_lowercase();
+        if w.chars().count() < 3 || STOP.contains(&w.as_str()) || w.chars().all(|c| c.is_ascii_digit()) || words.contains(&w) {
+            continue;
+        }
+        words.push(w);
+        if words.len() == 12 {
+            break;
+        }
+    }
+    if words.is_empty() {
+        return None;
+    }
+    // A light stem, so "laptops" finds "laptop" and "printing" finds "printer".
+    let stem = |w: &str| -> String {
+        let n = w.chars().count();
+        if n >= 7 && w.ends_with("ing") {
+            w[..w.len() - 3].to_string()
+        } else if n >= 5 && w.ends_with('s') && !w.ends_with("ss") {
+            w[..w.len() - 1].to_string()
+        } else {
+            w.to_string()
+        }
+    };
+    Some(words.iter().map(|w| if w.chars().count() >= 4 { format!("{}:*", stem(w)) } else { w.clone() }).collect::<Vec<_>>().join(" | "))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::any_words;
+
+    #[test]
+    fn suggestion_queries_keep_the_meaningful_words() {
+        assert_eq!(any_words("The printer won't print!").as_deref(), Some("printer:* | print:*"));
+        assert_eq!(any_words("help me with it"), None);
+        assert_eq!(any_words("Laptops printing access").as_deref(), Some("laptop:* | print:* | access:*"));
+        // Only letters and digits get through: nothing that tsquery would read as an operator.
+        assert_eq!(any_words("a&b | c:* (vpn) !x <-> 2024").as_deref(), Some("vpn"));
+    }
 }

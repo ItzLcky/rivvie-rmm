@@ -96,6 +96,19 @@ pub enum Event {
         /// `None`: a triage ticket, only for users who see every client.
         #[serde(skip)]
         client_id: Option<Uuid>,
+        /// Users who may not see a restricted board don't hear about its tickets (`None`: any board).
+        #[serde(skip)]
+        board_id: Option<Uuid>,
+    },
+    /// Who has a ticket open and who is replying (`api::tickets::presence`, in memory only).
+    TicketPresence {
+        id: Uuid,
+        #[serde(skip)]
+        client_id: Option<Uuid>,
+        #[serde(skip)]
+        board_id: Option<Uuid>,
+        /// `[{user_id, name, state, since}]`
+        viewers: serde_json::Value,
     },
 }
 
@@ -112,16 +125,21 @@ impl Event {
             | Event::Network { client_id, .. }
             | Event::Monitor { client_id, .. }
             | Event::Backups { client_id, .. } => Some(*client_id),
-            Event::Ticket { client_id, .. } => *client_id,
+            Event::Ticket { client_id, .. } | Event::TicketPresence { client_id, .. } => *client_id,
             Event::Jobs => None,
         }
     }
 
     /// Whether `u` may receive this event.
     pub fn visible_to(&self, u: &crate::auth::User) -> bool {
+        if let Event::Ticket { board_id: Some(b), .. } | Event::TicketPresence { board_id: Some(b), .. } = self
+            && !u.can_see_board(*b)
+        {
+            return false;
+        }
         match self {
             // Clientless tickets are triage: only for users who see everything.
-            Event::Ticket { client_id: None, .. } => u.scope().is_none(),
+            Event::Ticket { client_id: None, .. } | Event::TicketPresence { client_id: None, .. } => u.scope().is_none(),
             ev => ev.client_id().is_none_or(|c| u.can_see_client(c)),
         }
     }

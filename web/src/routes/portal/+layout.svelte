@@ -24,6 +24,9 @@
 
 	const items = $derived([
 		{ href: '/portal', label: 'Tickets', match: (p: string) => p === '/portal' || p.startsWith('/portal/tickets') },
+		...(me.data?.approvals_pending || page.url.pathname.startsWith('/portal/approvals')
+			? [{ href: '/portal/approvals', label: me.data?.approvals_pending ? `Approvals (${me.data.approvals_pending})` : 'Approvals', match: (p: string) => p.startsWith('/portal/approvals') }]
+			: []),
 		{ href: '/portal/kb', label: 'Knowledge base', match: (p: string) => p.startsWith('/portal/kb') },
 		...(me.data?.devices ? [{ href: '/portal/devices', label: 'Devices', match: (p: string) => p.startsWith('/portal/devices') }] : []),
 		{ href: '/portal/account', label: 'Account', match: (p: string) => p.startsWith('/portal/account') }

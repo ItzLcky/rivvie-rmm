@@ -1,6 +1,6 @@
 # PSA design
 
-The design for the built-in PSA (Phase 7 of [the roadmap](../ROADMAP.md)). Milestones 1-7 are built (the password vault isn't); the sections below are the plan as designed, with the decisions made while building it first.
+The design for the built-in PSA (Phase 7 of [the roadmap](../ROADMAP.md)). Milestones 1-7 are built, and so is the [ticketing revamp](ticketing-revamp.md) on top of them; the sections below are the plan as designed, with the decisions made while building it first.
 
 ## Decisions made while building milestones 1-2
 
@@ -27,6 +27,20 @@ The design for the built-in PSA (Phase 7 of [the roadmap](../ROADMAP.md)). Miles
 - **Numbering:** a single locked counter row instead of a sequence (sequences have gaps on rollback). Credit notes share the counter.
 - **PDFs:** a small writer of our own (standard Helvetica, no embedded fonts, Windows-1252 text) instead of a PDF crate; enough for invoices and QBRs.
 - **Accounting:** one provider connected at a time. The OAuth callback can't rely on the session cookie (SameSite=Strict isn't sent on the provider's cross-site redirect), so a one-time state, hashed and with an expiry, authenticates it.
+
+## Ticketing revamp (2026-11)
+
+The service desk was brought up to what a technician coming from ConnectWise Manage or HaloPSA expects; the plan and its tracks are in [ticketing-revamp.md](ticketing-revamp.md), migrations `0053` to `0059`. What it added, in short: categories in three levels next to the ITIL types, per-status behaviour, owner plus resources and followers, parent and child tickets and links, resolution, due dates, snoozing, estimates and billing on the ticket; Markdown notes and HTML email from editable templates, status mail, mentions and signatures; saved views, a filter builder, grouping, kanban, a preview pane and bulk tools on the list; rules, assignment pools, transitions, approvals and recurring tickets; a three-column ticket page with custom fields, presence and the client's context; the request catalog and a richer portal ticket page; the service desk dashboard and the ticket analysis report; restricted boards. The decisions made while building it:
+
+- **Evolve, don't rewrite.** Every change is additive. `tickets.assignee_id` stays the owner, so "Mine" and every old query kept working; resources are a separate table and "Mine" means owner or resource.
+- **Types and categories are different things.** Types stay the ITIL kinds (Incident, Service request, Problem, Change, Alert) and carry defaults; categories are a tree of at most three levels that can be limited to boards. Moving a ticket to a board where its category isn't allowed clears the category, on the timeline.
+- **Status behaviour lives on the status.** The SLA pause, the client-facing label, "needs a resolution", "needs time logged" and the default status are per-status flags; the category stays the axis for reports and reopen counting. `0053` seeded the pause from the old rule, so nothing changed until someone edited it.
+- **Bodies are Markdown, stored as written.** HTML is never stored or trusted from a client; the server renders Markdown to sanitised HTML for mail (`pulldown-cmark` and `ammonia`), the web with the documentation renderer. Old entries have no format and stay plain text.
+- **Email templates are data** with built-in defaults in code and the canned responses' `{{variable}}` syntax; the branded layout wraps every one. Staff notifications never carry the ticket's thread, so a client's reply can't land on an "assigned to you" mail.
+- **Rules are their own small engine**, not the device automations: triggers, all/any condition groups and actions, run after the write commits, depth 1 (a rule's actions never run rules), time triggers from a one-minute sweeper. Every action is a `rule` entry on the timeline.
+- **Presence is in memory** (30 seconds, hub events), never in Postgres.
+- **One new permission, `desk.manage`,** for boards, statuses, categories, rules, templates, SLA and mailboxes, so a service manager needn't be an admin.
+- **Restricted boards are a visibility rule next to the client scope.** `boards.restricted` and `board_access` (teams or individual users) decide; admins always see everything. The rule is one SQL function, `ticket_board_visible(board, user)`. A request loads the boards its user may not see once (`User::hidden_boards`, copied to API keys from their owner) and every ticket query adds `board_ok()`; anything sent to someone who isn't the caller (staff mail, Web Push, the Team and Followers audiences, pools, approvers, webhooks by their creator) calls the function with the recipient. A unit test lists every file that reads `tickets` with how it keeps restricted boards out, and fails on a new one. Owners, resources, followers, mentions and approvers must be people who may see the board. Deliberate exceptions: the client portal (a contact sees their own company's tickets whatever the board); notification channels chosen on a board or SLA policy, and on-call paging for P1 tickets, which go where they were configured to; and counts on settings pages (team, contact and SLA policy open counts), which show a number only. A ticket number can appear on a billing record, a project task or an alert's link; opening it says not found.
 
 ## Goal and scope
 

@@ -145,6 +145,7 @@ def valid(secret: str, body: bytes, header: str) -> bool:
 				<CodeBlock code={verify} label="Verifying the signature" />
 				<p class="text-muted text-sm">
 					Events: <code>ticket.created</code>, <code>ticket.updated</code>, <code>ticket.status_changed</code>, <code>ticket.resolved</code>, <code>ticket.comment</code>,
+					<code>ticket.assigned</code>, <code>ticket.linked</code>, <code>ticket.approval_requested</code>, <code>ticket.approval_decided</code>,
 					<code>alert.created</code>, <code>alert.acknowledged</code>, <code>alert.resolved</code>, and <code>ping</code> from the Test button. Internal notes are only sent to subscriptions that ask for them.
 				</p>
 			</section>

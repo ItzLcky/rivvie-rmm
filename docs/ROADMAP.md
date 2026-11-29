@@ -1,6 +1,6 @@
 # Roadmap
 
-Last reviewed 2026-11-24. Finished work has moved out: [FEATURES.md](FEATURES.md) summarises what each phase built, and the [CHANGELOG](../CHANGELOG.md) covers releases from `v0.1.1` on (the latest is `v0.2.0`, 2026-11-23).
+Last reviewed 2026-11-29. Finished work has moved out: [FEATURES.md](FEATURES.md) summarises what each phase built, and the [CHANGELOG](../CHANGELOG.md) covers releases from `v0.1.1` on (the latest is `v0.2.0`, 2026-11-23).
 
 ## Where things stand
 
@@ -8,7 +8,9 @@ Everything built works end to end on Linux and is covered by unit tests, the e2e
 
 **Parity features** (branch `parity-features`, unreleased; [plan](design/parity-plan.md), summaries in [FEATURES.md](FEATURES.md)): script parameters, managed vault items, disk encryption escrow, local admin rotation, uptime (agent- and server-run) and backup monitoring, Wake-on-LAN, white-labelling, scheduled reports, on-call paging, the installable app with Web Push, vulnerability reporting, AD/Entra identity with ticket checklists, read-only Intune, and the end-user tray app. All pass the Linux checks; what needs real Windows hosts, macOS, a domain controller, tenants or paid services is listed in blocks 1 and 2 below and in [windows-testing.md](design/windows-testing.md).
 
-Design records: [PSA](design/psa.md), [endpoint protection](design/endpoint-protection.md), [antivirus](design/antivirus.md), [production readiness](design/production-readiness.md), [policy management](design/policies.md), [documentation and vault](design/documentation.md), [SSO](design/sso.md), [API](design/api.md), [fields](design/fields.md), [automations](design/automations.md), [audit/SIEM](design/audit-siem.md), [software](design/software.md), [network](design/network.md), [UI survey](research/rmm-ui-survey.md), [load test](research/load-test-2026-11.md).
+**Ticketing revamp** (branch `ticketing-revamp`, unreleased; [plan](design/ticketing-revamp.md), summary in [FEATURES.md](FEATURES.md#ticketing-revamp-unreleased)): categories and status behaviour, resources, followers, parent and child tickets and links, Markdown and HTML email from templates, saved views, kanban and bulk tools, rules, pools, approvals and recurring tickets, the three-column ticket page with custom fields, the request catalog and portal ticket page, the desk dashboard and ticket analysis, and restricted boards. It passes the Linux checks; how its HTML mail renders in real mail clients is in block 2.
+
+Design records: [PSA](design/psa.md), [ticketing revamp](design/ticketing-revamp.md), [endpoint protection](design/endpoint-protection.md), [antivirus](design/antivirus.md), [production readiness](design/production-readiness.md), [policy management](design/policies.md), [documentation and vault](design/documentation.md), [SSO](design/sso.md), [API](design/api.md), [fields](design/fields.md), [automations](design/automations.md), [audit/SIEM](design/audit-siem.md), [software](design/software.md), [network](design/network.md), [UI survey](research/rmm-ui-survey.md), [load test](research/load-test-2026-11.md).
 
 ## Next
 
@@ -40,6 +42,7 @@ Follow the [manual plan](design/windows-testing.md) on Windows 10/11 and Server 
 - [ ] **Try the integrations against the real services**, not stand-ins: AWS S3 (MinIO is done and in CI), Microsoft 365 over Graph, QuickBooks Online (sandbox company), Xero (demo organisation), OIDC with real Entra ID and Google tenants, and how real mail clients render our emails (including the branded sender name and footer, and scheduled report emails with their PDF attachments).
 - [ ] **Entra ID and Intune on a real tenant** ([identity](design/identity.md), [mdm](design/mdm.md)): the application permissions and the User Administrator role a password reset needs, `revokeSignInSessions`, removing from mail-enabled and dynamic groups (refused by Graph), directory roles and MFA registration with and without premium licences, paging and throttling on a large tenant, `managedDevices` compliance and encryption per platform, and how Intune device names match agent host names.
 - [ ] **Vulnerability feeds at full size** ([design](design/vulnerabilities.md)): one manual sync of the real OSV dumps (Debian and Ubuntu are hundreds of MB), the Arch tracker, NVD with and without an API key, KEV and EPSS; time the first import and measure the database; check Red Hat's OSV naming against a real RHEL host, and the built-in product map's CPE names against the NVD dictionary.
+- [ ] **Ticket mail in real clients** ([ticketing revamp](design/ticketing-revamp.md#what-cant-be-proven-here)): the HTML templates with inline images and the quoted conversation in Outlook (desktop and web), Gmail and Apple Mail; Graph mailboxes sending that multipart mail; mention and follow pushes on real browsers; rule time triggers over real weeks; a kanban column with thousands of cards on a slow device.
 - [ ] **Paging and push on real services** ([oncall](design/oncall.md), [pwa](design/pwa.md)): texts through a real Twilio number (and A2P 10DLC registration), PagerDuty and Opsgenie incidents opened and closed, Web Push delivered by Chrome, Firefox, Edge and Safari, the Acknowledge action from a lock screen, and the installed app on iOS 16.4+ and Android.
 
 ### 3. Gaps left by `v0.2.0`

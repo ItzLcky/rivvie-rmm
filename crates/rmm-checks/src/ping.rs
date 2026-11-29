@@ -237,7 +237,8 @@ mod tests {
         match echo("127.0.0.1", crate::allow_all, Duration::from_secs(2), 2).await {
             Ok(ms) => assert!(ms < 2000),
             // A CI box whose ping_group_range leaves us out: the reason is said.
-            Err(e) => assert!(e.contains("ICMP"), "{e}"),
+            // GitHub's macOS runners drop the echo instead, so there it is "no reply".
+            Err(e) => assert!(e.contains("ICMP") || e.contains("no reply"), "{e}"),
         }
         assert!(echo("127.0.0.1", crate::addr::public_only, Duration::from_secs(1), 1).await.unwrap_err().contains("loopback"));
     }

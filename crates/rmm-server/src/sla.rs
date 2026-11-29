@@ -24,8 +24,6 @@ use uuid::Uuid;
 use crate::state::AppState;
 use crate::tickets::{self, Author};
 
-/// Status categories that stop the clock.
-pub const PAUSED: &[&str] = &["waiting_client", "resolved", "closed"];
 /// The three targets, in the order they're reported.
 pub const TARGETS: &[&str] = &["respond", "update", "resolve"];
 
@@ -331,9 +329,9 @@ pub async fn refresh(db: &mut PgConnection, ticket_id: Uuid) -> sqlx::Result<()>
     Ok(())
 }
 
-/// A status change: start or end a pause.
-pub async fn status_changed(db: &mut PgConnection, ticket_id: Uuid, from: &str, to: &str) -> sqlx::Result<()> {
-    let (was, is) = (PAUSED.contains(&from), PAUSED.contains(&to));
+/// A status change: start or end a pause, by the statuses' `sla_pause` flags (seeded from the
+/// category: waiting on the client, resolved and closed pause the clock).
+pub async fn status_changed(db: &mut PgConnection, ticket_id: Uuid, was: bool, is: bool) -> sqlx::Result<()> {
     if !was && is {
         sqlx::query("UPDATE tickets SET sla_paused_at = coalesce(sla_paused_at, now()) WHERE id = $1").bind(ticket_id).execute(&mut *db).await?;
     } else if was && !is {
@@ -431,7 +429,7 @@ pub async fn sweep(st: &AppState) -> anyhow::Result<usize> {
                 t.update_warn_at, t.resolve_warn_at, t.sla_warned, t.sla_breached, t.assignee_id
            FROM tickets t JOIN board_statuses s ON s.id = t.status_id
           WHERE t.sla_policy_id IS NOT NULL AND t.sla_paused_at IS NULL AND t.merged_into IS NULL
-            AND s.category NOT IN ('resolved', 'closed', 'waiting_client')
+            AND s.category NOT IN ('resolved', 'closed') AND NOT s.sla_pause
             AND ((t.first_response_at IS NULL AND (t.respond_warn_at <= now() AND NOT 'respond' = ANY(t.sla_warned)
                                                    OR t.respond_by <= now() AND NOT 'respond' = ANY(t.sla_breached)))
               OR (t.first_response_at IS NOT NULL AND (t.update_warn_at <= now() AND NOT 'update' = ANY(t.sla_warned)
@@ -508,7 +506,7 @@ pub async fn sweep(st: &AppState) -> anyhow::Result<usize> {
     Ok(sent)
 }
 
-/// Every 30 seconds: SLA warnings and breaches, then satisfaction surveys that are due.
+/// Every 30 seconds: SLA warnings and breaches, then satisfaction surveys and ticket follow-ups that are due.
 pub async fn run(st: Arc<AppState>) {
     // RMM_SLA_SWEEP_SECS is for tests.
     let secs = std::env::var("RMM_SLA_SWEEP_SECS").ok().and_then(|s| s.parse().ok()).unwrap_or(30u64).max(1);
@@ -521,6 +519,9 @@ pub async fn run(st: Arc<AppState>) {
         }
         if let Err(e) = crate::csat::send_due(&st).await {
             warn!("satisfaction surveys: {e:#}");
+        }
+        if let Err(e) = tickets::follow_ups_due(&st).await {
+            warn!("ticket follow-ups: {e:#}");
         }
     }
 }

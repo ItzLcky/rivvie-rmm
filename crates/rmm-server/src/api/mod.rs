@@ -18,8 +18,9 @@ mod branding;
 mod channels;
 mod auth;
 mod clients;
-mod desk;
+pub(crate) mod desk;
 mod docs;
+mod email_settings;
 mod downloads;
 mod fields;
 mod identity;
@@ -53,6 +54,7 @@ mod sso;
 pub(crate) mod sla;
 pub(crate) mod tickets;
 mod tags;
+mod ticket_categories;
 mod ticket_templates;
 mod uptime;
 mod time;
@@ -346,6 +348,87 @@ pub fn router(attachment_max: u64) -> Router<Arc<AppState>> {
         .route("/mailboxes/{id}/rotate-token", post(servicedesk::rotate_mailbox_token))
         .route("/inbound/email/{token}", post(servicedesk::inbound))
         .route("/tickets/{id}/split", post(tickets::split))
+        // Ticketing core (T0): resources, followers, categories.
+        .route("/tickets/{id}/assignees", put(tickets::put_assignees))
+        .route("/tickets/{id}/followers", put(tickets::put_followers))
+        .route("/tickets/{id}/follow", post(tickets::follow).delete(tickets::unfollow))
+        .route("/ticket-categories", get(ticket_categories::list).put(ticket_categories::save))
+        // Ticket rules (T3): rules, transitions, pools, away, recurring tickets, approvals.
+        .route("/ticket-rules", get(tickets::list_rules).post(tickets::create_rule))
+        .route("/ticket-rules/options", get(tickets::rule_options))
+        .route("/ticket-rules/order", put(tickets::order_rules))
+        .route("/ticket-rules/dry-run", post(tickets::dry_run_rule))
+        .route("/ticket-rules/{id}", put(tickets::update_rule).delete(tickets::remove_rule))
+        .route("/ticket-rules/{id}/runs", get(tickets::rule_runs))
+        .route("/board-transitions", get(tickets::list_transitions))
+        .route("/boards/{id}/transitions", put(tickets::put_transitions))
+        .route("/assignment-pools", get(tickets::list_pools).post(tickets::create_pool))
+        .route("/assignment-pools/{id}", put(tickets::update_pool).delete(tickets::remove_pool))
+        .route("/account/away", get(tickets::get_away).put(tickets::put_away))
+        .route("/ticket-schedules", get(tickets::list_schedules).post(tickets::create_schedule))
+        .route("/ticket-schedules/{id}", get(tickets::get_schedule).put(tickets::update_schedule).delete(tickets::remove_schedule))
+        .route("/ticket-schedules/{id}/run", post(tickets::run_schedule))
+        .route("/tickets/{id}/approvals", get(tickets::list_approvals).post(tickets::request_approval).delete(tickets::cancel_approval))
+        .route("/tickets/{id}/approvals/{aid}", post(tickets::decide_approval))
+        .route("/approvals", get(tickets::my_approvals))
+        .route("/approve/{token}", get(tickets::approval_page).post(tickets::approval_answer))
+        // Ticket views (T2): groups, kanban, tags, reads, export, saved-view order and defaults.
+        .route("/tickets/groups", get(tickets::groups))
+        .route("/tickets/kanban", get(tickets::kanban))
+        .route("/tickets/export", get(tickets::export).post(tickets::export_selected))
+        .route("/tickets/{id}/move", post(tickets::move_card))
+        .route("/tickets/{id}/tags", put(tickets::put_tags))
+        .route("/tickets/{id}/read", post(tickets::read))
+        .route("/saved-views/order", put(views::reorder))
+        .route("/saved-views/default", get(views::get_default).put(views::set_default))
+        // Ticket comms (T1): editing entries, mail to third parties, triage senders, email settings.
+        .route("/tickets/{id}/events/{eid}", axum::routing::patch(tickets::edit_event))
+        .route("/tickets/{id}/forward", post(tickets::forward))
+        .route("/tickets/{id}/block-sender", post(tickets::block_sender))
+        .route("/tickets/{id}/file-sender", post(tickets::file_sender))
+        .route("/settings/email", get(email_settings::get))
+        .route("/settings/email/options", put(email_settings::put_options))
+        .route("/settings/email/templates/{event}", put(email_settings::put_template).delete(email_settings::reset_template))
+        .route("/settings/email/preview", post(email_settings::preview))
+        .route("/settings/email/test", post(email_settings::send_test))
+        .route("/settings/email/status-notifications", get(email_settings::status_notifications))
+        .route("/settings/email/status-notifications/{status}", put(email_settings::put_status_notifications))
+        .route("/settings/email/blocked-senders", get(email_settings::list_blocked).post(email_settings::add_blocked))
+        .route("/settings/email/blocked-senders/{id}", delete(email_settings::remove_blocked))
+        .route("/account/signature", get(email_settings::get_signature).put(email_settings::put_signature))
+        // Ticket workspace (T4): duplicates, devices, context, fields, links, presence, pins,
+        // the summary, convert, client alert notes.
+        .route("/tickets/duplicates", get(tickets::duplicates))
+        .route("/tickets/devices", get(tickets::contact_devices))
+        .route("/tickets/{id}/context", get(tickets::context))
+        .route("/tickets/{id}/fields", get(fields::get_ticket_values).put(fields::set_ticket_values))
+        .route("/tickets/{id}/links", post(tickets::link_ticket))
+        .route("/tickets/{id}/links/{other_id}", delete(tickets::unlink_ticket))
+        .route("/tickets/{id}/presence", post(tickets::presence).delete(tickets::leave_presence))
+        .route("/tickets/{id}/events/{event_id}/pin", put(tickets::pin_event))
+        .route("/tickets/{id}/summary", put(tickets::put_summary))
+        .route("/tickets/{id}/kb", post(tickets::to_kb))
+        .route("/tickets/{id}/project-task", post(tickets::to_project_task))
+        .route("/clients/{id}/alert-notes", get(tickets::list_alert_notes).post(tickets::create_alert_note))
+        .route("/clients/{id}/alert-notes/{note_id}", put(tickets::update_alert_note).delete(tickets::delete_alert_note))
+        // Ticket portal and reports (T5): the request catalog, the service desk dashboard, knowledge
+        // on tickets, ticket analysis, and the portal's catalog, suggestions, approvals and ticket page.
+        .route("/request-forms", get(tickets::list_request_forms).post(tickets::create_request_form))
+        .route("/request-forms/order", put(tickets::order_request_forms))
+        .route("/request-forms/{id}", get(tickets::get_request_form).put(tickets::update_request_form).delete(tickets::remove_request_form))
+        .route("/tickets/dashboard", get(tickets::dashboard))
+        .route("/tickets/{id}/kb-suggestions", get(tickets::kb_suggestions))
+        .route("/tickets/{id}/kb-uses", post(tickets::kb_use))
+        .route("/reports/tickets", get(reports::ticket_report))
+        .route("/portal/catalog", get(portal::catalog))
+        .route("/portal/kb/suggest", get(portal::kb_suggest))
+        .route("/portal/kb/{id}/opened", post(portal::kb_opened))
+        .route("/portal/approvals", get(portal::approvals))
+        .route("/portal/approvals/{id}", post(portal::decide))
+        .route("/portal/tickets/{id}/cc", put(portal::put_cc))
+        .route("/portal/tickets/{id}/fields", put(portal::put_fields))
+        .route("/portal/tickets/{id}/reopen", post(portal::reopen))
+        .route("/portal/tickets/{id}/csat", post(portal::rate))
         .route("/tickets/{id}/canned/{cid}", get(desk::render_canned))
         .route("/teams", get(desk::list_teams).post(desk::create_team))
         .route("/teams/{id}", axum::routing::put(desk::update_team).delete(desk::remove_team))

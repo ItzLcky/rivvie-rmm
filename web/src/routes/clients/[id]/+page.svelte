@@ -2,7 +2,7 @@
 	import VulnStrip from '#lib/components/vulns/VulnStrip.svelte';
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
-	import { CircleSlash, Contact as ContactIcon, ExternalLink, FolderPlus, FolderTree, KeyRound, LifeBuoy, MapPin, Monitor, Pencil, Plus, Star, Stethoscope, Trash2, UserPlus } from '@lucide/svelte';
+	import { CircleSlash, Contact as ContactIcon, ExternalLink, FolderPlus, FolderTree, KeyRound, LifeBuoy, MapPin, Monitor, Pencil, Phone, Plus, Star, Stethoscope, Trash2, UserPlus } from '@lucide/svelte';
 	import { api } from '#lib/api.js';
 	import { confirmAction } from '#lib/confirm.svelte.js';
 	import { ago, datetime, num, pct, plural } from '#lib/format.js';
@@ -50,6 +50,7 @@
 	import Status from '#lib/components/Status.svelte';
 	import ContactEditor from '#lib/components/ticket/ContactEditor.svelte';
 	import NewTicket from '#lib/components/ticket/NewTicket.svelte';
+	import ClientAlertNotes from '#lib/components/ticket/ClientAlertNotes.svelte';
 	import TicketTable from '#lib/components/ticket/TicketTable.svelte';
 	import Segmented from '#lib/ui/Segmented.svelte';
 	import Textarea from '#lib/ui/Textarea.svelte';
@@ -75,7 +76,8 @@
 	const ticketView = $derived(param('tview') === 'all' ? 'all' : 'open');
 	const tickets = paged<Ticket>(() => (tab === 'tickets' ? `/tickets${qs({ client_id: id, view: ticketView, sort: ticketSort.key, dir: ticketSort.dir })}` : `/tickets?limit=1&client_id=${id}`));
 	liveReload(() => tab === 'tickets' && tickets.reload(), (e) => e.type === 'ticket');
-	let ticketing = $state(false);
+	/** The new-ticket drawer, prefilled from the Tickets tab or a contact's row. */
+	let ticketing = $state<false | { contactId?: string; mode?: 'ticket' | 'call' }>(false);
 	const contacts = resource(() => (tab === 'contacts' ? api.get<Contact[]>(`/contacts?client_id=${id}`) : Promise.resolve([] as Contact[])));
 	let editingContact = $state<Contact | 'new' | null>(null);
 	async function deleteContact(c: Contact) {
@@ -336,7 +338,7 @@
 			<TicketTable id="client-tickets" caption="Tickets of {c.name}" list={tickets} sort={ticketSort} hide={['client']}>
 				{#snippet toolbar()}
 					<Segmented label="Tickets" value={ticketView} onchange={(v) => setParams({ tview: v === 'open' ? null : v })} options={[{ value: 'open', label: 'Open' }, { value: 'all', label: 'All' }]} />
-					{#if can('technician')}<Button size="sm" icon={LifeBuoy} class="ml-auto" onclick={() => (ticketing = true)}>New ticket</Button>{/if}
+					{#if can('technician')}<div class="ml-auto flex gap-2"><Button size="sm" variant="ghost" icon={Phone} onclick={() => (ticketing = { mode: 'call' })}>Log a call</Button><Button size="sm" icon={LifeBuoy} onclick={() => (ticketing = {})}>New ticket</Button></div>{/if}
 				{/snippet}
 				{#snippet empty()}<EmptyState compact title={ticketView === 'open' ? 'No open tickets' : 'No tickets yet'} />{/snippet}
 			</TicketTable>
@@ -373,6 +375,7 @@
 													{#snippet trigger(props)}<IconButton {...props} icon={KeyRound} size="sm" label="Portal actions for {p.name}" />{/snippet}
 												</Menu>
 											{/if}
+											<IconButton icon={LifeBuoy} size="sm" label="New ticket for {p.name}" onclick={() => (ticketing = { contactId: p.id })} />
 											<IconButton icon={Pencil} size="sm" label="Edit {p.name}" onclick={() => (editingContact = p)} />
 											<IconButton icon={Trash2} size="sm" variant="danger-ghost" label="Delete {p.name}" onclick={() => deleteContact(p)} />
 										{/if}
@@ -437,6 +440,7 @@
 					</Field>
 					<div class="flex justify-end"><Button variant="primary" loading={domainsBusy} disabled={domains === c.email_domains.join('\n')} onclick={() => saveDomains(c)}>Save</Button></div>
 				</section>
+				<ClientAlertNotes clientId={c.id} clientName={c.name} />
 				<section class="card space-y-4 p-5" aria-labelledby="service-heading">
 					<h2 id="service-heading" class="font-semibold">Service desk</h2>
 					<Field label="SLA policy" id="client-sla" hint="Deadlines on this client's tickets. Changing it recalculates open tickets.">
@@ -467,7 +471,7 @@
 
 		{#if newSet}<SetDialog mode="new" client={c.id} onclose={() => (newSet = false)} ondone={(r) => goto(setHref(r.id))} />{/if}
 		{#if enrolling}<EnrollDialog client={c} site={enrolling} onclose={() => (enrolling = null)} />{/if}
-		{#if ticketing}<NewTicket onclose={() => (ticketing = false)} initial={{ clientId: c.id }} />{/if}
+		{#if ticketing}<NewTicket onclose={() => (ticketing = false)} initial={{ clientId: c.id, contactId: ticketing.contactId, mode: ticketing.mode }} />{/if}
 		{#if editingContact}
 			<ContactEditor contact={editingContact === 'new' ? null : editingContact} clientId={c.id} onclose={() => (editingContact = null)} onsaved={() => contacts.reload()} />
 		{/if}

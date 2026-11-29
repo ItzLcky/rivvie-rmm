@@ -18,6 +18,10 @@ use crate::error::{ApiError, ApiResult};
 use crate::pdf::Block;
 use crate::state::AppState;
 
+// Ticket analysis (T5).
+mod tickets;
+pub use tickets::*;
+
 #[derive(Deserialize)]
 pub struct Range {
     from: Option<NaiveDate>,
@@ -59,11 +63,13 @@ struct DeskTotals {
     csat_bad: i64,
 }
 
-async fn desk_totals(st: &AppState, scope: Option<&[Uuid]>, client: Option<Uuid>, from: NaiveDate, to: NaiveDate) -> sqlx::Result<DeskTotals> {
+/// `hidden`: restricted boards the user may not see (`User::hidden_boards`).
+async fn desk_totals(st: &AppState, scope: Option<&[Uuid]>, hidden: &[Uuid], client: Option<Uuid>, from: NaiveDate, to: NaiveDate) -> sqlx::Result<DeskTotals> {
     sqlx::query_as(
         "WITH t AS (
             SELECT t.*, bs.category FROM tickets t JOIN board_statuses bs ON bs.id = t.status_id
              WHERE t.merged_into IS NULL AND ($1::uuid[] IS NULL OR t.client_id = ANY($1)) AND ($2::uuid IS NULL OR t.client_id = $2)
+               AND NOT (t.board_id = ANY($5))
          )
          SELECT
             (SELECT count(*) FROM t WHERE created_at >= $3 AND created_at < $4::date + 1) AS opened,
@@ -91,11 +97,12 @@ async fn desk_totals(st: &AppState, scope: Option<&[Uuid]>, client: Option<Uuid>
     .bind(client)
     .bind(from)
     .bind(to)
+    .bind(hidden)
     .fetch_one(&st.db)
     .await
 }
 
-async fn breakdown(st: &AppState, scope: Option<&[Uuid]>, client: Option<Uuid>, from: NaiveDate, to: NaiveDate, by: &str) -> sqlx::Result<Vec<Value>> {
+async fn breakdown(st: &AppState, scope: Option<&[Uuid]>, hidden: &[Uuid], client: Option<Uuid>, from: NaiveDate, to: NaiveDate, by: &str) -> sqlx::Result<Vec<Value>> {
     let (label, join) = match by {
         "client" => ("coalesce(c.name, 'Triage')", "LEFT JOIN clients c ON c.id = t.client_id"),
         "board" => ("b.name", "JOIN boards b ON b.id = t.board_id"),
@@ -108,6 +115,7 @@ async fn breakdown(st: &AppState, scope: Option<&[Uuid]>, client: Option<Uuid>, 
                 count(*) FILTER (WHERE t.resolved_at >= $3 AND t.resolved_at < $4::date + 1)
            FROM tickets t {join}
           WHERE t.merged_into IS NULL AND ($1::uuid[] IS NULL OR t.client_id = ANY($1)) AND ($2::uuid IS NULL OR t.client_id = $2)
+            AND NOT (t.board_id = ANY($5))
             AND ((t.created_at >= $3 AND t.created_at < $4::date + 1) OR (t.resolved_at >= $3 AND t.resolved_at < $4::date + 1))
           GROUP BY 1 ORDER BY 2 DESC, 1 LIMIT 50"
     )))
@@ -115,6 +123,7 @@ async fn breakdown(st: &AppState, scope: Option<&[Uuid]>, client: Option<Uuid>, 
     .bind(client)
     .bind(from)
     .bind(to)
+    .bind(hidden)
     .fetch_all(&st.db)
     .await?;
     Ok(rows.into_iter().map(|(n, o, c)| json!({ "name": n, "opened": o, "closed": c })).collect())
@@ -131,7 +140,7 @@ pub(crate) async fn build_service_desk(st: &AppState, u: &User, client: Option<U
         super::access::client(u, c)?;
     }
     let q = Range { from: Some(from), to: Some(to), client_id: client };
-    let t = desk_totals(st, u.scope(), q.client_id, from, to).await?;
+    let t = desk_totals(st, u.scope(), u.hidden_boards(), q.client_id, from, to).await?;
     Ok(json!({
         "from": from, "to": to,
         "opened": t.opened, "closed": t.closed, "backlog": t.backlog,
@@ -143,10 +152,10 @@ pub(crate) async fn build_service_desk(st: &AppState, u: &User, client: Option<U
             "resolve": { "met": t.resolve_met, "total": t.resolve_total, "pct": pct(t.resolve_met, t.resolve_total) },
         },
         "csat": { "good": t.csat_good, "bad": t.csat_bad, "pct": pct(t.csat_good, t.csat_good + t.csat_bad) },
-        "by_client": breakdown(st, u.scope(), q.client_id, from, to, "client").await?,
-        "by_board": breakdown(st, u.scope(), q.client_id, from, to, "board").await?,
-        "by_technician": breakdown(st, u.scope(), q.client_id, from, to, "technician").await?,
-        "by_type": breakdown(st, u.scope(), q.client_id, from, to, "type").await?,
+        "by_client": breakdown(st, u.scope(), u.hidden_boards(), q.client_id, from, to, "client").await?,
+        "by_board": breakdown(st, u.scope(), u.hidden_boards(), q.client_id, from, to, "board").await?,
+        "by_technician": breakdown(st, u.scope(), u.hidden_boards(), q.client_id, from, to, "technician").await?,
+        "by_type": breakdown(st, u.scope(), u.hidden_boards(), q.client_id, from, to, "type").await?,
     }))
 }
 
@@ -505,18 +514,21 @@ pub(crate) async fn build_qbr(st: &AppState, u: &User, client: Uuid, from: Naive
     super::access::client(u, client)?;
     let name: String =
         sqlx::query_scalar("SELECT name FROM clients WHERE id = $1").bind(client).fetch_optional(&st.db).await?.ok_or(ApiError::NotFound("client"))?;
-    let t = desk_totals(st, None, Some(client), from, to).await?;
+    let t = desk_totals(st, None, u.hidden_boards(), Some(client), from, to).await?;
     let months: Vec<(NaiveDate, i64, i64)> = sqlx::query_as(
-        "SELECT m::date, (SELECT count(*) FROM tickets t WHERE t.client_id = $1 AND t.merged_into IS NULL AND t.created_at >= m AND t.created_at < m + interval '1 month'),
-                (SELECT count(*) FROM tickets t WHERE t.client_id = $1 AND t.merged_into IS NULL AND t.resolved_at >= m AND t.resolved_at < m + interval '1 month')
+        "SELECT m::date, (SELECT count(*) FROM tickets t WHERE t.client_id = $1 AND t.merged_into IS NULL AND NOT (t.board_id = ANY($4))
+                                  AND t.created_at >= m AND t.created_at < m + interval '1 month'),
+                (SELECT count(*) FROM tickets t WHERE t.client_id = $1 AND t.merged_into IS NULL AND NOT (t.board_id = ANY($4))
+                    AND t.resolved_at >= m AND t.resolved_at < m + interval '1 month')
            FROM generate_series(date_trunc('month', $2::date), $3::date, interval '1 month') m",
     )
     .bind(client)
     .bind(from)
     .bind(to)
+    .bind(u.hidden_boards())
     .fetch_all(&st.db)
     .await?;
-    let types = breakdown(st, None, Some(client), from, to, "type").await?;
+    let types = breakdown(st, None, u.hidden_boards(), Some(client), from, to, "type").await?;
     let (devices, servers, online, compliant, reboot): (i64, i64, i64, i64, i64) = sqlx::query_as(
         "SELECT count(*), count(*) FILTER (WHERE a.os_family = 'linux' OR a.os_name ILIKE '%server%'), count(*) FILTER (WHERE a.online),
                 count(*) FILTER (WHERE NOT EXISTS (SELECT 1 FROM patches p WHERE p.agent_id = a.id AND p.state IN ('missing', 'failed') AND p.approval <> 'declined')),
@@ -632,10 +644,12 @@ pub(crate) enum Kind {
     Utilisation,
     Profitability,
     Qbr,
+    /// Ticket analysis (T5).
+    Tickets,
 }
 
 impl Kind {
-    pub const ALL: [Kind; 4] = [Kind::ServiceDesk, Kind::Utilisation, Kind::Profitability, Kind::Qbr];
+    pub const ALL: [Kind; 5] = [Kind::ServiceDesk, Kind::Utilisation, Kind::Profitability, Kind::Qbr, Kind::Tickets];
 
     pub fn parse(s: &str) -> Option<Kind> {
         Kind::ALL.into_iter().find(|k| k.as_str() == s)
@@ -647,6 +661,7 @@ impl Kind {
             Kind::Utilisation => "utilisation",
             Kind::Profitability => "profitability",
             Kind::Qbr => "qbr",
+            Kind::Tickets => "tickets",
         }
     }
 
@@ -656,6 +671,7 @@ impl Kind {
             Kind::Utilisation => "Technician utilisation",
             Kind::Profitability => "Client profitability",
             Kind::Qbr => "Quarterly business review",
+            Kind::Tickets => "Ticket analysis",
         }
     }
 }
@@ -682,6 +698,7 @@ pub(crate) async fn render(st: &AppState, u: &User, kind: Kind, client: Option<U
     };
     let r = match kind {
         Kind::Qbr => return build_qbr(st, u, client.ok_or_else(|| ApiError::BadRequest("a QBR is for one client".into()))?, from, to).await,
+        Kind::Tickets => return render_tickets(st, u, client, from, to).await,
         Kind::ServiceDesk => Rendered {
             title: kind.title().into(),
             subtitle,

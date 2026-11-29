@@ -53,6 +53,52 @@ impl Op {
 }
 
 const NONE: &[(&str, &str, &str)] = &[];
+
+/// The ticket list's filters (`api/tickets/filters.rs`), shared by the list, its groups, the
+/// kanban board and the CSV export. Lists are comma-separated; people take `me` and `none`.
+const TICKET_FILTERS: &[(&str, &str, &str)] = &[
+    ("view", "string", "`open` (default), `mine` (owner or resource), `team`, `unassigned`, `waiting`, `due_soon`, `breached`, `following`, `snoozed`, `triage`, `recent` (resolved or closed in the last 7 days), `approvals`, `done` or `all`."),
+    ("board_id", "string", "Board ids, comma-separated."),
+    ("status_id", "string", "Status ids."),
+    ("status_category", "string", "`new`, `open`, `waiting_client`, `waiting_vendor`, `resolved`, `closed`."),
+    ("status_name", "string", "Status names on any board (case-insensitive)."),
+    ("priority", "string", "1-4, comma-separated."),
+    ("assignee", "string", "The owner: user ids, `me` or `none`."),
+    ("resource", "string", "A resource (working it besides the owner): user ids, `me` or `none`."),
+    ("person", "string", "Owner or resource: user ids, `me` or `none` (neither)."),
+    ("client_id", "string", "Client ids, or `none` (triage)."),
+    ("site_id", "string", "Site ids, or `none`."),
+    ("contact_id", "string", "Contact ids, or `none`."),
+    ("agent_id", "uuid", "Tickets this agent is linked to."),
+    ("team", "string", "Team ids, or `none`."),
+    ("type_id", "string", "Ticket type ids, or `none`."),
+    ("category_id", "string", "Category ids, each with the ones below it; `none`."),
+    ("source", "string", "`dashboard`, `email`, `alert`, `portal`, `api`, `agent`, `phone`, `recurring`, `rule`."),
+    ("tag", "string", "Tag ids: tickets carrying all of them."),
+    ("sla", "string", "SLA states: `ok`, `warning`, `breached`, `paused`."),
+    ("has_parent", "string", "`1` / `0`: is (or isn't) a child ticket."),
+    ("is_parent", "string", "`1` / `0`: has (or hasn't) child tickets."),
+    ("parent_id", "uuid", "Only the children of this ticket."),
+    ("unread", "string", "`1`: the client wrote since the owner last looked."),
+    ("vip", "string", "`1`: the contact is a VIP."),
+    ("snoozed", "string", "`1`: include snoozed tickets (a follow-up time in the future) in the open views."),
+    ("created_from", "string", "Ranges (`created_`, `updated_`, `resolved_`, `due_` with `from` and `to`): an RFC 3339 time, a date (a `_to` date includes that day), or relative to now (`-7d`, `+3d`, `-12h`, `-2w`, `now`)."),
+    ("created_to", "string", ""),
+    ("updated_from", "string", ""),
+    ("updated_to", "string", ""),
+    ("resolved_from", "string", ""),
+    ("resolved_to", "string", ""),
+    ("due_from", "string", ""),
+    ("due_to", "string", ""),
+    ("cf", "uuid", "A ticket custom field: tickets with a value for it."),
+    ("cfv", "string", "With `cf`: that value (exact, or a case-insensitive substring for text fields)."),
+    ("q", "string", "A ticket number (`T-10423`) or words from the subject, timeline, contact and resolution."),
+    ("group", "string", "With `group_value`: only that group's tickets (`status`, `owner`, `priority`, `client`, `board`, `category`)."),
+    ("group_value", "string", "A `value` from `/tickets/groups`."),
+];
+
+/// What the service desk settings note on each operation.
+const DESK: &str = "Needs the `desk.manage` permission (admins have it; give it to a key in its permissions).";
 const CLIENT_Q: (&str, &str, &str) = ("client_id", "uuid", "Only this client.");
 
 pub static OPS: &[Op] = &[
@@ -151,8 +197,8 @@ pub static OPS: &[Op] = &[
     },
     Op {
         id: "listCustomFields", method: "GET", path: "/custom-fields", group: "agents", summary: "List custom field definitions",
-        note: "For agents, clients and sites. Fields limited to a client are listed only if the key can see that client. A field's `name` is what the values are set by.",
-        query: &[("entity", "string", "`agent`, `client` or `site`.")], paged: false, body: None, response: Resp::List("CustomField"),
+        note: "For agents, clients, sites and tickets. Fields limited to a client are listed only if the key can see that client. A field's `name` is what the values are set by. Ticket fields carry `board_ids`, `type_ids`, `required_on` (never, create, resolve), `portal_visible` and `portal_editable`.",
+        query: &[("entity", "string", "`agent`, `client`, `site` or `ticket`.")], paged: false, body: None, response: Resp::List("CustomField"),
     },
     Op {
         id: "listAgentFields", method: "GET", path: "/agents/{id}/fields", group: "agents", summary: "An agent's custom fields and their values",
@@ -250,17 +296,286 @@ pub static OPS: &[Op] = &[
     // ---- tickets -------------------------------------------------------------------------
     Op {
         id: "listTickets", method: "GET", path: "/tickets", group: "tickets", summary: "List tickets",
-        note: "", query: &[
-            ("view", "string", "`open` (default), `mine`, `unassigned`, `waiting`, `triage`, `done` or `all`."),
-            ("board_id", "uuid", "Only this board."),
-            ("status_id", "uuid", "Only this status."),
-            ("priority", "string", "Comma-separated, 1-4."),
-            ("assignee", "string", "A user id, or `none`."),
-            CLIENT_Q,
-            ("agent_id", "uuid", "Tickets this agent is linked to."),
-            ("q", "string", "A ticket number (`T-10423`) or words from the subject, timeline and contact."),
-        ],
+        note: "Tickets on a restricted board the key's owner may not see are never listed.", query: TICKET_FILTERS,
         paged: true, body: None, response: Resp::Paged("Ticket"),
+    },
+    Op {
+        id: "ticketGroups", method: "GET", path: "/tickets/groups", group: "tickets", summary: "The filtered tickets' groups with their totals",
+        note: "`group` is required. Each group's tickets are the list with `group` and `group_value`.", query: TICKET_FILTERS, paged: false, body: None,
+        response: Resp::List("TicketGroup"),
+    },
+    Op {
+        id: "ticketKanban", method: "GET", path: "/tickets/kanban", group: "tickets", summary: "One board's statuses with their first cards and totals",
+        note: "Takes `board_id` (one board), `limit` (cards per column, default 50), `after` and the list's filters. Merged tickets are left out.",
+        query: TICKET_FILTERS, paged: false, body: None, response: Resp::Object,
+    },
+    Op {
+        id: "exportTickets", method: "GET", path: "/tickets/export", group: "tickets", summary: "The matching tickets as CSV",
+        note: "Up to 10,000, in the list's order (`sort`, `dir`).", query: TICKET_FILTERS, paged: false, body: None, response: Resp::Download,
+    },
+    Op {
+        id: "bulkUpdateTickets", method: "POST", path: "/tickets/bulk", group: "tickets", summary: "Change, reply to or resolve up to 500 tickets at once",
+        note: "Each ticket gets the change as a single edit would (timeline, rules, mail). A ticket the key can't see fails the whole request.",
+        query: NONE, paged: false, body: Some("TicketBulk"), response: Resp::Object,
+    },
+    Op {
+        id: "moveTicketCard", method: "POST", path: "/tickets/{id}/move", group: "tickets", summary: "Move a ticket on the kanban board",
+        note: "A new `status_id` is a normal status change (its requirements apply); `above` and `below` are its new neighbours in the column.",
+        query: NONE, paged: false, body: Some("KanbanMove"), response: Resp::One("Ticket"),
+    },
+    Op {
+        id: "setTicketTags", method: "PUT", path: "/tickets/{id}/tags", group: "tickets", summary: "Set a ticket's tags",
+        note: "Replaces the tags with exactly `tag_ids`.", query: NONE, paged: false, body: Some("SetTags"), response: Resp::Object,
+    },
+    Op {
+        id: "linkTicket", method: "POST", path: "/tickets/{id}/links", group: "tickets", summary: "Link a ticket to another",
+        note: "`kind`: related (default), duplicate, caused_by or blocks. Recorded on both timelines (webhook `ticket.linked`).",
+        query: NONE, paged: false, body: Some("TicketLinkIn"), response: Resp::Object,
+    },
+    Op {
+        id: "unlinkTicket", method: "DELETE", path: "/tickets/{id}/links/{other_id}", group: "tickets", summary: "Remove a link between two tickets",
+        note: "", query: NONE, paged: false, body: None, response: Resp::Object,
+    },
+    Op {
+        id: "mergeTicket", method: "POST", path: "/tickets/{id}/merge", group: "tickets", summary: "Merge a ticket into another",
+        note: "The ticket's timeline, links and children move to `into`; it stays as a pointer to it.", query: NONE, paged: false, body: Some("MergeIn"),
+        response: Resp::One("Ticket"),
+    },
+    Op {
+        id: "getTicketFields", method: "GET", path: "/tickets/{id}/fields", group: "tickets", summary: "A ticket's custom fields with their values",
+        note: "The fields that apply to its board and type.", query: NONE, paged: false, body: None, response: Resp::List("TicketFieldValue"),
+    },
+    Op {
+        id: "setTicketFields", method: "PUT", path: "/tickets/{id}/fields", group: "tickets", summary: "Set a ticket's custom field values",
+        note: "Field name to value; fields not named are left alone. Each change is on the timeline.", query: NONE, paged: false,
+        body: Some("SetFieldValues"), response: Resp::List("TicketFieldValue"),
+    },
+    Op {
+        id: "listTicketApprovals", method: "GET", path: "/tickets/{id}/approvals", group: "tickets", summary: "A ticket's approval chain",
+        note: "", query: NONE, paged: false, body: None, response: Resp::Object,
+    },
+    Op {
+        id: "requestTicketApproval", method: "POST", path: "/tickets/{id}/approvals", group: "tickets", summary: "Ask for approval, step by step",
+        note: "Approvers are users (who must be able to see the ticket's board), contacts of the client, or the client's primary contact. Each is mailed one-click links (webhook `ticket.approval_requested`).",
+        query: NONE, paged: false, body: Some("ApprovalRequest"), response: Resp::Object,
+    },
+    Op {
+        id: "cancelTicketApproval", method: "DELETE", path: "/tickets/{id}/approvals", group: "tickets", summary: "Cancel the pending approval request",
+        note: "", query: NONE, paged: false, body: None, response: Resp::Object,
+    },
+    Op {
+        id: "decideTicketApproval", method: "POST", path: "/tickets/{id}/approvals/{aid}", group: "tickets", summary: "Approve or reject a step as its approver",
+        note: "Only the approver (or someone with `desk.manage`). Webhook `ticket.approval_decided`.", query: NONE, paged: false,
+        body: Some("ApprovalDecision"), response: Resp::Object,
+    },
+    Op {
+        id: "myApprovals", method: "GET", path: "/approvals", group: "tickets", summary: "Approvals waiting for the key owner's decision",
+        note: "", query: NONE, paged: false, body: None, response: Resp::Object,
+    },
+    Op {
+        id: "serviceDeskDashboard", method: "GET", path: "/tickets/dashboard", group: "tickets", summary: "The service desk dashboard's figures",
+        note: "Open by status and board, incoming against resolved per day, ageing, SLA attainment, workload per technician, CSAT.",
+        query: &[CLIENT_Q, ("days", "integer", "Days of incoming against resolved: 7-90 (default 14)."), ("tz", "string", "Time zone for the daily buckets (default UTC).")],
+        paged: false, body: None, response: Resp::Object,
+    },
+    Op {
+        id: "ticketAnalysis", method: "GET", path: "/reports/tickets", group: "tickets", summary: "Ticket analysis: ageing, categories, reopen rate, first-contact resolution, percentiles",
+        note: "`format`: json (default), csv (with `table`) or pdf.",
+        query: &[("from", "string", "A date; default 30 days ago."), ("to", "string", "A date (inclusive); default today."), CLIENT_Q,
+                 ("format", "string", "`json`, `csv` or `pdf`."), ("table", "string", "For CSV: categories, types, ageing, technicians, contacts or devices.")],
+        paged: false, body: None, response: Resp::Object,
+    },
+    // ---- service desk settings (the ticketing revamp) ---------------------------------------------
+    Op {
+        id: "listBoards", method: "GET", path: "/boards", group: "tickets", summary: "List boards with their statuses and settings",
+        note: "With `desk.manage`, every board (with its `restricted` flag and `access` list); otherwise the boards the key's owner may see.",
+        query: NONE, paged: false, body: None, response: Resp::List("Board"),
+    },
+    Op {
+        id: "createBoard", method: "POST", path: "/boards", group: "tickets", summary: "Create a board", note: DESK, query: NONE, paged: false,
+        body: Some("BoardIn"), response: Resp::Object,
+    },
+    Op {
+        id: "updateBoard", method: "PUT", path: "/boards/{id}", group: "tickets", summary: "Change a board: statuses, defaults, restriction and access",
+        note: DESK, query: NONE, paged: false, body: Some("BoardIn"), response: Resp::Object,
+    },
+    Op {
+        id: "deleteBoard", method: "DELETE", path: "/boards/{id}", group: "tickets", summary: "Delete an empty board", note: DESK, query: NONE, paged: false,
+        body: None, response: Resp::Object,
+    },
+    Op {
+        id: "saveTicketTypes", method: "PUT", path: "/ticket-types", group: "tickets", summary: "Replace the ticket types",
+        note: "The full list in order; types left out are deleted (their tickets keep no type). The current list is in `/tickets/meta`.",
+        query: NONE, paged: false, body: Some("TicketTypesIn"), response: Resp::Object,
+    },
+    Op {
+        id: "saveTicketCategories", method: "PUT", path: "/ticket-categories", group: "tickets", summary: "Replace the category tree",
+        note: "The full tree, parents first (`key` and `parent` tie them together in the request). Three levels at most.",
+        query: NONE, paged: false, body: Some("TicketCategoriesIn"), response: Resp::List("TicketCategory"),
+    },
+    Op {
+        id: "listTeams", method: "GET", path: "/teams", group: "tickets", summary: "List teams with their members",
+        note: "", query: NONE, paged: false, body: None, response: Resp::List("Team"),
+    },
+    Op {
+        id: "listSavedViews", method: "GET", path: "/saved-views", group: "tickets", summary: "List saved views (yours and shared)",
+        note: "", query: &[("page", "string", "`tickets` or `agents`.")], paged: false, body: None, response: Resp::List("SavedView"),
+    },
+    Op {
+        id: "createSavedView", method: "POST", path: "/saved-views", group: "tickets", summary: "Save a view",
+        note: "`query` is the list's query string (the filters above, sort, grouping and layout).", query: NONE, paged: false,
+        body: Some("NewSavedView"), response: Resp::One("SavedView"),
+    },
+    Op {
+        id: "updateSavedView", method: "PUT", path: "/saved-views/{id}", group: "tickets", summary: "Change a saved view", note: "Your own views only.",
+        query: NONE, paged: false, body: Some("NewSavedView"), response: Resp::One("SavedView"),
+    },
+    Op {
+        id: "deleteSavedView", method: "DELETE", path: "/saved-views/{id}", group: "tickets", summary: "Delete a saved view", note: "Your own views only.",
+        query: NONE, paged: false, body: None, response: Resp::Object,
+    },
+    Op {
+        id: "listTicketRules", method: "GET", path: "/ticket-rules", group: "tickets", summary: "List ticket rules",
+        note: DESK, query: NONE, paged: false, body: None, response: Resp::List("TicketRule"),
+    },
+    Op {
+        id: "ticketRuleOptions", method: "GET", path: "/ticket-rules/options", group: "tickets", summary: "What a rule may use: triggers, time kinds, fields and their operators",
+        note: DESK, query: NONE, paged: false, body: None, response: Resp::Object,
+    },
+    Op {
+        id: "createTicketRule", method: "POST", path: "/ticket-rules", group: "tickets", summary: "Create a ticket rule", note: DESK, query: NONE, paged: false,
+        body: Some("TicketRuleIn"), response: Resp::One("TicketRule"),
+    },
+    Op {
+        id: "updateTicketRule", method: "PUT", path: "/ticket-rules/{id}", group: "tickets", summary: "Change a ticket rule", note: DESK, query: NONE,
+        paged: false, body: Some("TicketRuleIn"), response: Resp::One("TicketRule"),
+    },
+    Op {
+        id: "deleteTicketRule", method: "DELETE", path: "/ticket-rules/{id}", group: "tickets", summary: "Delete a ticket rule", note: DESK, query: NONE,
+        paged: false, body: None, response: Resp::Object,
+    },
+    Op {
+        id: "orderTicketRules", method: "PUT", path: "/ticket-rules/order", group: "tickets", summary: "Set the order rules run in", note: DESK,
+        query: NONE, paged: false, body: Some("IdOrder"), response: Resp::Object,
+    },
+    Op {
+        id: "dryRunTicketRule", method: "POST", path: "/ticket-rules/dry-run", group: "tickets", summary: "Which of the last 200 tickets a rule would match now",
+        note: DESK, query: NONE, paged: false, body: Some("TicketRuleIn"), response: Resp::Object,
+    },
+    Op {
+        id: "ticketRuleRuns", method: "GET", path: "/ticket-rules/{id}/runs", group: "tickets", summary: "A rule's last 100 runs",
+        note: DESK, query: NONE, paged: false, body: None, response: Resp::Object,
+    },
+    Op {
+        id: "listBoardTransitions", method: "GET", path: "/board-transitions", group: "tickets", summary: "Allowed status moves and approval holds",
+        note: "No transitions for a board means any move is allowed.", query: &[("board_id", "uuid", "Only this board.")], paged: false, body: None,
+        response: Resp::Object,
+    },
+    Op {
+        id: "setBoardTransitions", method: "PUT", path: "/boards/{id}/transitions", group: "tickets", summary: "Set a board's allowed status moves and approval holds",
+        note: DESK, query: NONE, paged: false, body: Some("TransitionsIn"), response: Resp::Object,
+    },
+    Op {
+        id: "listAssignmentPools", method: "GET", path: "/assignment-pools", group: "tickets", summary: "List assignment pools",
+        note: "", query: NONE, paged: false, body: None, response: Resp::List("AssignmentPool"),
+    },
+    Op {
+        id: "createAssignmentPool", method: "POST", path: "/assignment-pools", group: "tickets", summary: "Create an assignment pool",
+        note: DESK, query: NONE, paged: false, body: Some("AssignmentPoolIn"), response: Resp::One("AssignmentPool"),
+    },
+    Op {
+        id: "updateAssignmentPool", method: "PUT", path: "/assignment-pools/{id}", group: "tickets", summary: "Change an assignment pool",
+        note: DESK, query: NONE, paged: false, body: Some("AssignmentPoolIn"), response: Resp::One("AssignmentPool"),
+    },
+    Op {
+        id: "deleteAssignmentPool", method: "DELETE", path: "/assignment-pools/{id}", group: "tickets", summary: "Delete an assignment pool",
+        note: DESK, query: NONE, paged: false, body: None, response: Resp::Object,
+    },
+    Op {
+        id: "listTicketSchedules", method: "GET", path: "/ticket-schedules", group: "tickets", summary: "List recurring tickets",
+        note: "", query: NONE, paged: false, body: None, response: Resp::List("TicketSchedule"),
+    },
+    Op {
+        id: "getTicketSchedule", method: "GET", path: "/ticket-schedules/{id}", group: "tickets", summary: "Get a recurring ticket",
+        note: "", query: NONE, paged: false, body: None, response: Resp::One("TicketSchedule"),
+    },
+    Op {
+        id: "createTicketSchedule", method: "POST", path: "/ticket-schedules", group: "tickets", summary: "Create a recurring ticket",
+        note: "`cron` is five fields in `timezone`; the ticket opens `lead_minutes` early.", query: NONE, paged: false, body: Some("TicketScheduleIn"),
+        response: Resp::One("TicketSchedule"),
+    },
+    Op {
+        id: "updateTicketSchedule", method: "PUT", path: "/ticket-schedules/{id}", group: "tickets", summary: "Change a recurring ticket",
+        note: "", query: NONE, paged: false, body: Some("TicketScheduleIn"), response: Resp::One("TicketSchedule"),
+    },
+    Op {
+        id: "deleteTicketSchedule", method: "DELETE", path: "/ticket-schedules/{id}", group: "tickets", summary: "Delete a recurring ticket",
+        note: "", query: NONE, paged: false, body: None, response: Resp::Object,
+    },
+    Op {
+        id: "runTicketSchedule", method: "POST", path: "/ticket-schedules/{id}/run", group: "tickets", summary: "Open a recurring ticket's ticket now",
+        note: "The schedule keeps its next time.", query: NONE, paged: false, body: None, response: Resp::Object,
+    },
+    Op {
+        id: "emailSettings", method: "GET", path: "/settings/email", group: "tickets", summary: "The ticket email templates (with their built-in defaults) and options",
+        note: DESK, query: NONE, paged: false, body: None, response: Resp::Object,
+    },
+    Op {
+        id: "setEmailTemplate", method: "PUT", path: "/settings/email/templates/{event}", group: "tickets", summary: "Override an email template",
+        note: "Markdown with `{{variables}}` (`ticket.*`, `contact.*`, `client.*`, `technician.*`, `company.*`, `message`). The branded layout wraps it.",
+        query: NONE, paged: false, body: Some("EmailTemplateIn"), response: Resp::Object,
+    },
+    Op {
+        id: "resetEmailTemplate", method: "DELETE", path: "/settings/email/templates/{event}", group: "tickets", summary: "Go back to the built-in template",
+        note: DESK, query: NONE, paged: false, body: None, response: Resp::Object,
+    },
+    Op {
+        id: "previewEmailTemplate", method: "POST", path: "/settings/email/preview", group: "tickets", summary: "Render a template (optionally against a real ticket)",
+        note: DESK, query: NONE, paged: false, body: Some("EmailPreviewIn"), response: Resp::Object,
+    },
+    Op {
+        id: "listStatusNotifications", method: "GET", path: "/settings/email/status-notifications", group: "tickets", summary: "Who is mailed on entering each status",
+        note: DESK, query: NONE, paged: false, body: None, response: Resp::Object,
+    },
+    Op {
+        id: "setStatusNotifications", method: "PUT", path: "/settings/email/status-notifications/{status}", group: "tickets", summary: "Set who is mailed on entering a status",
+        note: DESK, query: NONE, paged: false, body: Some("StatusNotificationsIn"), response: Resp::Object,
+    },
+    Op {
+        id: "listBlockedSenders", method: "GET", path: "/settings/email/blocked-senders", group: "tickets", summary: "Senders whose mail never opens a ticket",
+        note: "", query: NONE, paged: false, body: None, response: Resp::Object,
+    },
+    Op {
+        id: "addBlockedSender", method: "POST", path: "/settings/email/blocked-senders", group: "tickets", summary: "Block an address or `*@domain`",
+        note: DESK, query: NONE, paged: false, body: Some("BlockedSenderIn"), response: Resp::Object,
+    },
+    Op {
+        id: "removeBlockedSender", method: "DELETE", path: "/settings/email/blocked-senders/{id}", group: "tickets", summary: "Unblock a sender",
+        note: DESK, query: NONE, paged: false, body: None, response: Resp::Object,
+    },
+    Op {
+        id: "listRequestForms", method: "GET", path: "/request-forms", group: "tickets", summary: "List the request catalog's forms",
+        note: "", query: NONE, paged: false, body: None, response: Resp::List("RequestForm"),
+    },
+    Op {
+        id: "getRequestForm", method: "GET", path: "/request-forms/{id}", group: "tickets", summary: "Get a request form with its questions",
+        note: "", query: NONE, paged: false, body: None, response: Resp::One("RequestForm"),
+    },
+    Op {
+        id: "createRequestForm", method: "POST", path: "/request-forms", group: "tickets", summary: "Add a form to the request catalog",
+        note: DESK, query: NONE, paged: false, body: Some("RequestFormIn"), response: Resp::One("RequestForm"),
+    },
+    Op {
+        id: "updateRequestForm", method: "PUT", path: "/request-forms/{id}", group: "tickets", summary: "Change a request form and its questions",
+        note: DESK, query: NONE, paged: false, body: Some("RequestFormIn"), response: Resp::One("RequestForm"),
+    },
+    Op {
+        id: "deleteRequestForm", method: "DELETE", path: "/request-forms/{id}", group: "tickets", summary: "Remove a request form",
+        note: DESK, query: NONE, paged: false, body: None, response: Resp::Object,
+    },
+    Op {
+        id: "orderRequestForms", method: "PUT", path: "/request-forms/order", group: "tickets", summary: "Set the order of the catalog's forms",
+        note: DESK, query: NONE, paged: false, body: Some("IdOrder"), response: Resp::List("RequestForm"),
     },
     Op {
         id: "ticketMeta", method: "GET", path: "/tickets/meta", group: "tickets", summary: "Boards with their statuses, ticket types, technicians and teams",
@@ -285,7 +600,28 @@ pub static OPS: &[Op] = &[
     },
     Op {
         id: "addTicketEvent", method: "POST", path: "/tickets/{id}/events", group: "tickets", summary: "Reply to the client or add an internal note",
-        note: "A `reply` is public and emailed to the contact.", query: NONE, paged: false, body: Some("NewTicketEvent"), response: Resp::Object,
+        note: "A `reply` is public and emailed to the contact; a `resolution` sets the ticket's resolution.", query: NONE, paged: false, body: Some("NewTicketEvent"), response: Resp::Object,
+    },
+    Op {
+        id: "setTicketResources", method: "PUT", path: "/tickets/{id}/assignees", group: "tickets", summary: "Set the technicians working a ticket besides its owner",
+        note: "Replaces the resources with exactly `user_ids`. The owner is `assignee_id`.", query: NONE, paged: false, body: Some("UserIds"), response: Resp::List("Person"),
+    },
+    Op {
+        id: "setTicketFollowers", method: "PUT", path: "/tickets/{id}/followers", group: "tickets", summary: "Set a ticket's followers",
+        note: "Replaces the followers with exactly `user_ids`.", query: NONE, paged: false, body: Some("UserIds"), response: Resp::List("Person"),
+    },
+    Op {
+        id: "followTicket", method: "POST", path: "/tickets/{id}/follow", group: "tickets", summary: "Follow a ticket as the key's owner",
+        note: "", query: NONE, paged: false, body: None, response: Resp::Object,
+    },
+    Op {
+        id: "unfollowTicket", method: "DELETE", path: "/tickets/{id}/follow", group: "tickets", summary: "Stop following a ticket",
+        note: "", query: NONE, paged: false, body: None, response: Resp::Object,
+    },
+    Op {
+        id: "listTicketCategories", method: "GET", path: "/ticket-categories", group: "tickets", summary: "List ticket categories",
+        note: "Flat, parents before children; `parent_id` builds the tree (three levels at most).", query: NONE, paged: false, body: None,
+        response: Resp::List("TicketCategory"),
     },
     // ---- software ------------------------------------------------------------------------
     Op {
@@ -544,7 +880,7 @@ fn reference(name: &str) -> Value {
 /// Tags, custom fields and notes (a second `json!`, which would otherwise pass the macro's recursion limit).
 fn field_schemas() -> Value {
     json!({
-        "Tag": object("A label on agents, shared by the whole MSP.", &[
+        "Tag": object("A label on agents and tickets, shared by the whole MSP.", &[
             ("id", "uuid"), ("name", "string"), ("color", "string"), ("agents", "integer"), ("created_at", "datetime"),
         ]),
         "NewTag": {
@@ -580,6 +916,7 @@ fn field_schemas() -> Value {
             ("id", "uuid"), ("entity", "string"), ("name", "string"), ("label", "string"), ("description", "string"),
             ("kind", "string"), ("options", "array"), ("client_id", "uuid?"), ("client_name", "string?"),
             ("script_writable", "boolean"), ("position", "integer"), ("in_use", "integer"),
+            ("board_ids", "array"), ("type_ids", "array"), ("required_on", "string"), ("portal_visible", "boolean"), ("portal_editable", "boolean"),
         ]),
         "FieldValue": object("A custom field with the value of one agent, client or site. `kind` is text, number, bool, date (`YYYY-MM-DD`) or select (one of `options`).", &[
             ("field_id", "uuid"), ("name", "string"), ("label", "string"), ("description", "string"), ("kind", "string"), ("options", "array"),
@@ -633,6 +970,414 @@ fn schemas() -> Value {
 }
 
 fn base_schemas() -> Value {
+    let mut all = schemas_main();
+    // More literals: one json! of every schema passes the macro recursion limit.
+    for more in [schemas_ticketing(), schemas_desk(), schemas_desk_settings(), schemas_desk_automation()] {
+        if let (Some(all), Value::Object(more)) = (all.as_object_mut(), more) {
+            all.extend(more);
+        }
+    }
+    all
+}
+
+fn uuids(max: u32) -> Value {
+    json!({ "type": "array", "items": { "type": "string", "format": "uuid" }, "maxItems": max })
+}
+
+/// The ticket list's tools and the work on tickets (ticketing revamp T2-T5).
+fn schemas_desk() -> Value {
+    json!({
+        "TicketGroup": object("A group of the filtered tickets.", &[("value", "string"), ("label", "string"), ("count", "integer")]),
+        "TicketBulk": {
+            "type": "object",
+            "required": ["ids"],
+            "properties": {
+                "ids": { "type": "array", "items": { "type": "string", "format": "uuid" }, "minItems": 1, "maxItems": 500 },
+                "status_category": { "type": "string", "enum": ["new", "open", "waiting_client", "waiting_vendor", "resolved", "closed"] },
+                "priority": { "type": "integer", "minimum": 1, "maximum": 4 },
+                "assignee_id": { "type": ["string", "null"], "format": "uuid" },
+                "team_id": { "type": ["string", "null"], "format": "uuid" },
+                "board_id": { "type": "string", "format": "uuid" },
+                "category_id": { "type": ["string", "null"], "format": "uuid" },
+                "follow_up_at": { "type": ["string", "null"], "format": "date-time" },
+                "parent_id": { "type": ["string", "null"], "format": "uuid", "description": "Make them children of this ticket (null: no parent)." },
+                "add_tags": uuids(50), "remove_tags": uuids(50), "add_resources": uuids(20), "remove_resources": uuids(20),
+                "resolution": { "type": "string", "description": "Resolve each with this resolution (Markdown; emailed with the resolved template)." },
+                "reply": { "type": "string", "description": "A public reply to each (Markdown; emailed)." },
+            },
+        },
+        "KanbanMove": {
+            "type": "object",
+            "properties": {
+                "status_id": { "type": "string", "format": "uuid", "description": "The column it goes to; left out, it stays in its column." },
+                "above": { "type": "string", "format": "uuid" },
+                "below": { "type": "string", "format": "uuid" },
+            },
+        },
+        "TicketLinkIn": {
+            "type": "object",
+            "properties": {
+                "other_id": { "type": "string", "format": "uuid" },
+                "number": { "type": "integer", "description": "The other ticket by number instead." },
+                "kind": { "type": "string", "enum": ["related", "duplicate", "caused_by", "blocks"] },
+            },
+        },
+        "MergeIn": { "type": "object", "required": ["into"], "properties": { "into": { "type": "string", "format": "uuid" } } },
+        "TicketFieldValue": object("A ticket custom field with its value.", &[
+            ("field_id", "uuid"), ("name", "string"), ("label", "string"), ("description", "string"), ("kind", "string"), ("options", "array"),
+            ("required_on", "string"), ("portal_visible", "boolean"), ("portal_editable", "boolean"), ("applies", "boolean"), ("value", "object?"),
+            ("updated_at", "datetime?"), ("updated_by_name", "string?"),
+        ]),
+        "ApprovalRequest": {
+            "type": "object",
+            "required": ["approvers"],
+            "properties": {
+                "approvers": {
+                    "type": "array", "minItems": 1, "maxItems": 10,
+                    "items": {
+                        "type": "object", "required": ["kind"],
+                        "properties": {
+                            "kind": { "type": "string", "enum": ["user", "contact", "primary_contact"] },
+                            "user_id": { "type": "string", "format": "uuid" },
+                            "contact_id": { "type": "string", "format": "uuid" },
+                            "step": { "type": "integer", "minimum": 1, "maximum": 10, "description": "Approvers of one step are asked together. Default: the next step." },
+                        },
+                    },
+                },
+            },
+        },
+        "ApprovalDecision": {
+            "type": "object",
+            "required": ["decision"],
+            "properties": { "decision": { "type": "string", "enum": ["approve", "reject"] }, "comment": { "type": "string" } },
+        },
+        "TicketSchedule": object("A recurring ticket.", &[
+            ("id", "uuid"), ("name", "string"), ("enabled", "boolean"), ("template_id", "uuid?"), ("template_name", "string?"), ("subject", "string"),
+            ("body", "string"), ("client_id", "uuid"), ("client_name", "string"), ("site_id", "uuid?"), ("contact_id", "uuid?"), ("contact_name", "string?"),
+            ("board_id", "uuid?"), ("board_name", "string?"), ("type_id", "uuid?"), ("category_id", "uuid?"), ("priority", "integer?"),
+            ("assignee_id", "uuid?"), ("assignee_name", "string?"), ("pool_id", "uuid?"), ("pool_name", "string?"), ("team_id", "uuid?"),
+            ("cron", "string"), ("timezone", "string"), ("lead_minutes", "integer"), ("next_run_at", "datetime?"), ("last_run_at", "datetime?"),
+            ("last_ticket_id", "uuid?"), ("last_ticket_number", "integer?"), ("from_ticket_id", "uuid?"), ("created_by_name", "string?"),
+            ("updated_at", "datetime"),
+        ]),
+        "TicketScheduleIn": {
+            "type": "object",
+            "required": ["name", "client_id", "cron"],
+            "properties": {
+                "name": { "type": "string", "maxLength": 120 }, "enabled": { "type": "boolean" },
+                "template_id": { "type": "string", "format": "uuid", "description": "Its subject, body and checklist, unless given here." },
+                "subject": { "type": "string", "maxLength": 300, "description": "`{{date}}` is the run's date." }, "body": { "type": "string" },
+                "client_id": { "type": "string", "format": "uuid" }, "site_id": { "type": "string", "format": "uuid" },
+                "contact_id": { "type": "string", "format": "uuid" }, "board_id": { "type": "string", "format": "uuid" },
+                "type_id": { "type": "string", "format": "uuid" }, "category_id": { "type": "string", "format": "uuid" },
+                "priority": { "type": "integer", "minimum": 1, "maximum": 4 }, "assignee_id": { "type": "string", "format": "uuid" },
+                "pool_id": { "type": "string", "format": "uuid", "description": "An owner from this pool when there's no `assignee_id`." },
+                "team_id": { "type": "string", "format": "uuid" },
+                "cron": { "type": "string", "description": "Five fields, as the script schedules take." },
+                "timezone": { "type": "string", "description": "Default UTC." }, "lead_minutes": { "type": "integer", "minimum": 0 },
+                "from_ticket_id": { "type": "string", "format": "uuid", "description": "Made from this ticket (on create)." },
+            },
+        },
+    })
+}
+
+/// Service desk settings (ticketing revamp T0-T6).
+fn schemas_desk_settings() -> Value {
+    json!({
+        "Board": object("A board with its statuses and settings.", &[
+            ("id", "uuid"), ("name", "string"), ("description", "string"), ("position", "integer"), ("statuses", "array"), ("open_tickets", "integer"),
+            ("default_team_id", "uuid?"), ("notify_channel_ids", "array"), ("auto_close_days", "integer?"), ("waiting_remind_days", "integer?"),
+            ("waiting_reminders", "integer"), ("waiting_close", "boolean"), ("mailbox_id", "uuid?"), ("archived", "boolean"),
+            ("default_pool_id", "uuid?"), ("default_pool_name", "string?"), ("restricted", "boolean"), ("access", "object"),
+        ]),
+        "BoardIn": {
+            "type": "object",
+            "required": ["name", "statuses"],
+            "properties": {
+                "name": { "type": "string", "maxLength": 100 }, "description": { "type": "string" },
+                "statuses": {
+                    "type": "array", "minItems": 1, "maxItems": 30,
+                    "description": "In display order; needs a New, a Resolved and a Closed status. Statuses left out are deleted (refused while in use).",
+                    "items": {
+                        "type": "object", "required": ["name", "category"],
+                        "properties": {
+                            "id": { "type": "string", "format": "uuid", "description": "An existing status; omit for a new one." },
+                            "name": { "type": "string" },
+                            "category": { "type": "string", "enum": ["new", "open", "waiting_client", "waiting_vendor", "resolved", "closed"] },
+                            "portal_label": { "type": "string", "description": "What the client sees; empty: the name." },
+                            "color": { "type": "string" }, "sla_pause": { "type": "boolean" }, "is_default": { "type": "boolean" },
+                            "require_resolution": { "type": "boolean" }, "require_time": { "type": "boolean" },
+                        },
+                    },
+                },
+                "default_team_id": { "type": ["string", "null"], "format": "uuid" }, "notify_channel_ids": uuids(50),
+                "auto_close_days": { "type": ["integer", "null"], "minimum": 1, "maximum": 365 },
+                "waiting_remind_days": { "type": ["integer", "null"], "minimum": 1, "maximum": 90 },
+                "waiting_reminders": { "type": "integer", "minimum": 0, "maximum": 5 }, "waiting_close": { "type": "boolean" },
+                "mailbox_id": { "type": ["string", "null"], "format": "uuid" }, "archived": { "type": "boolean" },
+                "restricted": { "type": "boolean", "description": "Only admins and the teams and users in `access` see the board's tickets. Left out: kept." },
+                "access": {
+                    "type": "object", "description": "Left out: kept.",
+                    "properties": { "team_ids": uuids(100), "user_ids": uuids(500) },
+                },
+            },
+        },
+        "TicketTypesIn": {
+            "type": "object",
+            "required": ["types"],
+            "properties": {
+                "types": {
+                    "type": "array",
+                    "items": {
+                        "type": "object", "required": ["name"],
+                        "properties": {
+                            "id": { "type": "string", "format": "uuid" }, "name": { "type": "string" }, "description": { "type": "string" },
+                            "default_board_id": { "type": ["string", "null"], "format": "uuid" },
+                            "default_priority": { "type": ["integer", "null"], "minimum": 1, "maximum": 4 },
+                            "template_id": { "type": ["string", "null"], "format": "uuid" }, "portal_visible": { "type": "boolean" },
+                            "requires_approval": { "type": "boolean" }, "archived": { "type": "boolean" },
+                        },
+                    },
+                },
+            },
+        },
+        "TicketCategoriesIn": {
+            "type": "object",
+            "required": ["categories"],
+            "properties": {
+                "categories": {
+                    "type": "array",
+                    "items": {
+                        "type": "object", "required": ["key", "name"],
+                        "properties": {
+                            "id": { "type": "string", "format": "uuid", "description": "An existing category; omit for a new one." },
+                            "key": { "type": "string", "description": "Any id unique in the request, for `parent`." },
+                            "parent": { "type": ["string", "null"], "description": "The parent's `key`." },
+                            "name": { "type": "string", "maxLength": 80 }, "board_ids": uuids(100),
+                            "default_priority": { "type": ["integer", "null"], "minimum": 1, "maximum": 4 },
+                            "default_team_id": { "type": ["string", "null"], "format": "uuid" }, "archived": { "type": "boolean" },
+                        },
+                    },
+                },
+            },
+        },
+        "Team": object("A team of technicians.", &[("id", "uuid"), ("name", "string"), ("member_ids", "array"), ("open_tickets", "integer")]),
+        "SavedView": object("A saved view of a list.", &[
+            ("id", "uuid"), ("page", "string"), ("name", "string"), ("query", "string"), ("hidden_columns", "array?"), ("column_order", "array?"),
+            ("shared", "boolean"), ("position", "integer"), ("owner_id", "uuid"), ("owner_name", "string?"),
+        ]),
+        "NewSavedView": {
+            "type": "object",
+            "required": ["page", "name", "query"],
+            "properties": {
+                "page": { "type": "string", "enum": ["agents", "tickets"] }, "name": { "type": "string", "maxLength": 60 },
+                "query": { "type": "string", "description": "The list's query string, without paging." },
+                "hidden_columns": { "type": "array", "items": { "type": "string" } }, "column_order": { "type": "array", "items": { "type": "string" } },
+                "shared": { "type": "boolean", "description": "Everyone sees it." },
+            },
+        },
+    })
+}
+
+/// Rules, pools, mail and the request catalog (a second literal for the macro's recursion limit).
+fn schemas_desk_automation() -> Value {
+    json!({
+        "TicketRule": object("A ticket rule: a trigger, conditions and actions.", &[
+            ("id", "uuid"), ("name", "string"), ("description", "string"), ("enabled", "boolean"), ("position", "integer"), ("trigger", "string"),
+            ("trigger_config", "object"), ("conditions", "object"), ("actions", "array"), ("stop", "boolean"), ("board_ids", "array"),
+            ("runs", "integer"), ("failures", "integer"), ("last_run_at", "datetime?"),
+        ]),
+        "TicketRuleIn": {
+            "type": "object",
+            "required": ["name", "trigger"],
+            "properties": {
+                "name": { "type": "string", "maxLength": 120 }, "description": { "type": "string" }, "enabled": { "type": "boolean" },
+                "trigger": { "type": "string", "enum": ["created", "updated", "client_replied", "staff_replied", "email_received", "time", "approval_decided"] },
+                "trigger_config": { "type": "object", "description": "For `updated`: `{field}`; for `time`: `{kind, minutes, business, percent, calendar_id}` (see `/ticket-rules/options`)." },
+                "conditions": { "type": "object", "description": "`{match: all|any, items: [{field, op, value} | a nested group]}`." },
+                "actions": {
+                    "type": "array",
+                    "description": "Each `{type, …}`: set_board, set_status, set_type, set_category, set_priority (`priority` or `step`), set_owner, set_team, set_due (`hours`, `business`), add_tags, set_field, assign_pool, add_resources, add_followers, add_note, send_mail (`to`: contact, owner, team, resources, followers or address; `template`: an email template event, or `subject` and `body` of its own), notify_channel, page_oncall, apply_template, create_child, link_agents, webhook; for `email_received`: drop, triage.",
+                    "items": { "type": "object", "required": ["type"], "properties": { "type": { "type": "string" } }, "additionalProperties": true },
+                },
+                "stop": { "type": "boolean", "description": "Later rules don't run on a ticket this one matched." },
+                "board_ids": uuids(100),
+            },
+        },
+        "IdOrder": { "type": "object", "required": ["ids"], "properties": { "ids": uuids(500) } },
+        "TransitionsIn": {
+            "type": "object",
+            "properties": {
+                "transitions": {
+                    "type": "array", "description": "Allowed moves; none: any move is allowed.",
+                    "items": { "type": "object", "required": ["from_status_id", "to_status_id"],
+                               "properties": { "from_status_id": { "type": "string", "format": "uuid" }, "to_status_id": { "type": "string", "format": "uuid" } } },
+                },
+                "approval_holds": { "type": "array", "items": { "type": "string", "format": "uuid" }, "description": "Statuses a ticket can't leave until approved." },
+            },
+        },
+        "AssignmentPool": object("Who new tickets go to, in turn or by load.", &[
+            ("id", "uuid"), ("name", "string"), ("team_id", "uuid?"), ("team_name", "string?"), ("method", "string"), ("schedule_id", "uuid?"),
+            ("skip_away", "boolean"), ("max_open", "integer?"), ("board_ids", "array"), ("members", "array"), ("last_user_id", "uuid?"),
+        ]),
+        "AssignmentPoolIn": {
+            "type": "object",
+            "required": ["name"],
+            "properties": {
+                "name": { "type": "string", "maxLength": 80 }, "team_id": { "type": "string", "format": "uuid" },
+                "method": { "type": "string", "enum": ["round_robin", "least_open", "on_call"] },
+                "schedule_id": { "type": "string", "format": "uuid", "description": "For `on_call`: the on-call schedule." },
+                "skip_away": { "type": "boolean" }, "max_open": { "type": "integer", "minimum": 1, "maximum": 10000 },
+                "board_ids": { "type": "array", "items": { "type": "string", "format": "uuid" }, "description": "Boards whose new unassigned tickets use this pool." },
+            },
+        },
+        "EmailTemplateIn": {
+            "type": "object",
+            "required": ["subject", "body_md"],
+            "properties": { "subject": { "type": "string", "maxLength": 300 }, "body_md": { "type": "string", "maxLength": 20000 }, "enabled": { "type": "boolean" } },
+        },
+        "EmailPreviewIn": {
+            "type": "object",
+            "required": ["event", "subject", "body_md"],
+            "properties": {
+                "event": { "type": "string" }, "subject": { "type": "string" }, "body_md": { "type": "string" },
+                "ticket": { "type": "string", "description": "Fill the variables from this ticket (`T-10423`); left out: sample values." },
+            },
+        },
+        "StatusNotificationsIn": {
+            "type": "object",
+            "required": ["rules"],
+            "properties": {
+                "rules": {
+                    "type": "array",
+                    "items": {
+                        "type": "object", "required": ["audience", "template_event"],
+                        "properties": {
+                            "audience": { "type": "string", "enum": ["contact", "cc", "owner", "resources", "team", "followers"] },
+                            "template_event": { "type": "string" },
+                        },
+                    },
+                },
+            },
+        },
+        "BlockedSenderIn": {
+            "type": "object",
+            "required": ["pattern"],
+            "properties": { "pattern": { "type": "string", "description": "An address or `*@domain`." }, "reason": { "type": "string", "maxLength": 200 } },
+        },
+        "RequestForm": object("A form in the portal's request catalog.", &[
+            ("id", "uuid"), ("name", "string"), ("description", "string"), ("icon", "string"), ("type_id", "uuid?"), ("category_id", "uuid?"),
+            ("board_id", "uuid?"), ("template_id", "uuid?"), ("client_ids", "array"), ("position", "integer"), ("enabled", "boolean"), ("questions", "array"),
+        ]),
+        "RequestFormIn": {
+            "type": "object",
+            "required": ["name"],
+            "properties": {
+                "name": { "type": "string", "maxLength": 80 }, "description": { "type": "string", "maxLength": 500 }, "icon": { "type": "string" },
+                "type_id": { "type": "string", "format": "uuid" }, "category_id": { "type": "string", "format": "uuid" },
+                "board_id": { "type": "string", "format": "uuid" }, "template_id": { "type": "string", "format": "uuid" },
+                "client_ids": { "type": "array", "items": { "type": "string", "format": "uuid" }, "description": "Empty: every client." },
+                "enabled": { "type": "boolean" },
+                "questions": {
+                    "type": "array",
+                    "items": {
+                        "type": "object", "required": ["label", "kind"],
+                        "properties": {
+                            "label": { "type": "string" }, "help": { "type": "string" },
+                            "kind": { "type": "string", "enum": ["text", "long", "number", "date", "select", "checkbox", "file"] },
+                            "options": { "type": "array", "items": { "type": "string" } }, "required": { "type": "boolean" },
+                            "field_id": { "type": "string", "format": "uuid", "description": "Store the answer in this ticket custom field; else it's added to the description." },
+                        },
+                    },
+                },
+            },
+        },
+    })
+}
+
+/// The tickets' request bodies and the ticketing revamp's schemas.
+fn schemas_ticketing() -> Value {
+    json!({
+        "NewTicket": {
+            "type": "object",
+            "required": ["subject"],
+            "properties": {
+                "subject": { "type": "string", "maxLength": 300 },
+                "description": { "type": "string" },
+                "client_id": { "type": "string", "format": "uuid" },
+                "site_id": { "type": "string", "format": "uuid" },
+                "contact_id": { "type": "string", "format": "uuid" },
+                "board_id": { "type": "string", "format": "uuid", "description": "Default: the default board." },
+                "type_id": { "type": "string", "format": "uuid" },
+                "priority": { "type": "integer", "minimum": 1, "maximum": 4 },
+                "impact": { "type": "integer", "minimum": 1, "maximum": 3 },
+                "urgency": { "type": "integer", "minimum": 1, "maximum": 3 },
+                "assignee_id": { "type": "string", "format": "uuid" },
+                "team_id": { "type": "string", "format": "uuid" },
+                "agent_ids": { "type": "array", "items": { "type": "string", "format": "uuid" } },
+                "category_id": { "type": "string", "format": "uuid", "description": "Its defaults (priority, team) apply to what isn't given." },
+                "parent_id": { "type": "string", "format": "uuid", "description": "Make it a child of this ticket (one level)." },
+                "due_at": { "type": "string", "format": "date-time" },
+                "follow_up_at": { "type": "string", "format": "date-time", "description": "Snoozed until then." },
+                "estimated_minutes": { "type": "integer", "minimum": 0 },
+                "contract_id": { "type": "string", "format": "uuid" },
+                "billing": { "type": "string", "enum": ["default", "billable", "no_charge"] },
+                "cc": { "type": "array", "items": { "type": "string", "format": "email" }, "maxItems": 20 },
+                "resource_ids": { "type": "array", "items": { "type": "string", "format": "uuid" }, "maxItems": 20 },
+            },
+        },
+        "TicketPatch": {
+            "type": "object",
+            "properties": {
+                "subject": { "type": "string" },
+                "board_id": { "type": "string", "format": "uuid" },
+                "status_id": { "type": "string", "format": "uuid" },
+                "priority": { "type": "integer", "minimum": 1, "maximum": 4 },
+                "impact": { "type": ["integer", "null"] },
+                "urgency": { "type": ["integer", "null"] },
+                "type_id": { "type": ["string", "null"], "format": "uuid" },
+                "assignee_id": { "type": ["string", "null"], "format": "uuid" },
+                "client_id": { "type": ["string", "null"], "format": "uuid" },
+                "site_id": { "type": ["string", "null"], "format": "uuid" },
+                "contact_id": { "type": ["string", "null"], "format": "uuid" },
+                "team_id": { "type": ["string", "null"], "format": "uuid" },
+                "category_id": { "type": ["string", "null"], "format": "uuid" },
+                "parent_id": { "type": ["string", "null"], "format": "uuid" },
+                "due_at": { "type": ["string", "null"], "format": "date-time" },
+                "follow_up_at": { "type": ["string", "null"], "format": "date-time" },
+                "estimated_minutes": { "type": ["integer", "null"] },
+                "contract_id": { "type": ["string", "null"], "format": "uuid" },
+                "billing": { "type": "string", "enum": ["default", "billable", "no_charge"] },
+                "cc": { "type": "array", "items": { "type": "string", "format": "email" }, "maxItems": 20 },
+                "cascade": { "type": "boolean", "description": "With a move to a resolved or closed status: its open children follow." },
+            },
+        },
+        "NewTicketEvent": {
+            "type": "object",
+            "required": ["kind", "body"],
+            "properties": {
+                "kind": { "type": "string", "enum": ["reply", "note", "resolution"], "description": "`reply` is public and emailed; `note` is internal; `resolution` sets the resolution (public unless `public` is false)." },
+                "body": { "type": "string" },
+                "status_id": { "type": "string", "format": "uuid", "description": "Change the status in the same step." },
+                "public": { "type": "boolean", "description": "For a resolution." },
+                "cascade": { "type": "boolean", "description": "With `status_id`: the open children follow." },
+                "to_children": { "type": "boolean", "description": "A reply on a parent: also send it to each open child's contact." },
+            },
+        },
+        "Person": object("A user on a ticket.", &[("id", "uuid"), ("name", "string")]),
+        "UserIds": {
+            "type": "object",
+            "required": ["user_ids"],
+            "properties": { "user_ids": { "type": "array", "items": { "type": "string", "format": "uuid" }, "maxItems": 50 } },
+        },
+        "TicketCategory": object("A ticket category, subcategory or item.", &[
+            ("id", "uuid"), ("parent_id", "uuid?"), ("name", "string"), ("depth", "integer"), ("position", "integer"), ("board_ids", "array"),
+            ("default_priority", "integer?"), ("default_team_id", "uuid?"), ("archived", "boolean"),
+        ]),
+    })
+}
+
+fn schemas_main() -> Value {
     json!({
         "Error": { "type": "object", "properties": { "error": { "type": "string" } }, "required": ["error"] },
         "Client": object("A customer of the MSP, with its sites.", &[
@@ -708,56 +1453,23 @@ fn base_schemas() -> Value {
             ("urgency", "integer?"), ("source", "string"), ("assignee_id", "uuid?"), ("assignee_name", "string?"), ("requester_name", "string"),
             ("requester_email", "string"), ("created_at", "datetime"), ("updated_at", "datetime"), ("first_response_at", "datetime?"),
             ("resolved_at", "datetime?"), ("closed_at", "datetime?"), ("sla_due", "datetime?"),
+            ("category_id", "uuid?"), ("category_name", "string?"), ("parent_id", "uuid?"), ("parent_number", "integer?"), ("child_count", "integer"),
+            ("open_children", "integer"), ("due_at", "datetime?"), ("follow_up_at", "datetime?"), ("snoozed", "boolean"),
+            ("estimated_minutes", "integer?"), ("minutes_logged", "integer"), ("contract_id", "uuid?"), ("contract_name", "string?"),
+            ("billing", "string"), ("resolution", "string"), ("cc", "array"), ("reopens", "integer"), ("contact_vip", "boolean"), ("resources", "array"),
+            ("team_id", "uuid?"), ("team_name", "string?"), ("type_name", "string?"), ("site_name", "string?"), ("contact_email", "string?"),
+            ("tags", "array"), ("has_attachments", "boolean"), ("field_values", "object"), ("board_rank", "number?"), ("sla_paused", "boolean"),
+            ("sla_warned", "array"), ("sla_breached", "array"), ("respond_by", "datetime?"), ("update_by", "datetime?"), ("resolve_by", "datetime?"),
+            ("csat_rating", "string?"), ("unread", "boolean"), ("last_reply_by", "string?"), ("last_reply_at", "datetime?"),
         ]),
         "TicketDetail": {
             "allOf": [reference("Ticket"), object("The timeline and links.", &[
                 ("events", "array"), ("attachments", "array"), ("agents", "array"), ("docs", "array"), ("statuses", "array"),
+                ("followers", "array"), ("following", "boolean"), ("children", "array"), ("contracts", "array"),
+                ("summary", "string"), ("custom_fields", "array"), ("links", "array"), ("merged", "array"), ("alerts", "array"),
+                ("alert_notes", "array"), ("contact", "object?"), ("client", "object?"), ("approval_state", "string"),
+                ("reply_to", "string?"), ("csat", "object?"),
             ])],
-        },
-        "NewTicket": {
-            "type": "object",
-            "required": ["subject"],
-            "properties": {
-                "subject": { "type": "string", "maxLength": 300 },
-                "description": { "type": "string" },
-                "client_id": { "type": "string", "format": "uuid" },
-                "site_id": { "type": "string", "format": "uuid" },
-                "contact_id": { "type": "string", "format": "uuid" },
-                "board_id": { "type": "string", "format": "uuid", "description": "Default: the default board." },
-                "type_id": { "type": "string", "format": "uuid" },
-                "priority": { "type": "integer", "minimum": 1, "maximum": 4 },
-                "impact": { "type": "integer", "minimum": 1, "maximum": 3 },
-                "urgency": { "type": "integer", "minimum": 1, "maximum": 3 },
-                "assignee_id": { "type": "string", "format": "uuid" },
-                "team_id": { "type": "string", "format": "uuid" },
-                "agent_ids": { "type": "array", "items": { "type": "string", "format": "uuid" } },
-            },
-        },
-        "TicketPatch": {
-            "type": "object",
-            "properties": {
-                "subject": { "type": "string" },
-                "board_id": { "type": "string", "format": "uuid" },
-                "status_id": { "type": "string", "format": "uuid" },
-                "priority": { "type": "integer", "minimum": 1, "maximum": 4 },
-                "impact": { "type": ["integer", "null"] },
-                "urgency": { "type": ["integer", "null"] },
-                "type_id": { "type": ["string", "null"], "format": "uuid" },
-                "assignee_id": { "type": ["string", "null"], "format": "uuid" },
-                "client_id": { "type": ["string", "null"], "format": "uuid" },
-                "site_id": { "type": ["string", "null"], "format": "uuid" },
-                "contact_id": { "type": ["string", "null"], "format": "uuid" },
-                "team_id": { "type": ["string", "null"], "format": "uuid" },
-            },
-        },
-        "NewTicketEvent": {
-            "type": "object",
-            "required": ["kind", "body"],
-            "properties": {
-                "kind": { "type": "string", "enum": ["reply", "note"], "description": "`reply` is public and emailed; `note` is internal." },
-                "body": { "type": "string" },
-                "status_id": { "type": "string", "format": "uuid", "description": "Change the status in the same step." },
-            },
         },
         "SoftwarePackage": object("A package in the software catalog.", &[
             ("id", "uuid"), ("client_id", "uuid?"), ("client_name", "string?"), ("name", "string"), ("description", "string"), ("publisher", "string?"),
@@ -876,7 +1588,10 @@ fn operation(op: &Op) -> Value {
     let mut rest = op.path;
     while let Some(start) = rest.find('{') {
         let end = rest[start..].find('}').map_or(rest.len(), |e| start + e);
-        params.push(json!({ "name": &rest[start + 1..end], "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }));
+        let name = &rest[start + 1..end];
+        // Ids, except an email template's event name.
+        let schema = if name == "event" { json!({ "type": "string" }) } else { json!({ "type": "string", "format": "uuid" }) };
+        params.push(json!({ "name": name, "in": "path", "required": true, "schema": schema }));
         rest = &rest[(end + 1).min(rest.len())..];
     }
     for (name, ty, description) in op.query {
@@ -1001,8 +1716,14 @@ mod tests {
             for bad in ["/shell", "/desktop", "/vault", "/processes", "/files", "/services/control"] {
                 assert!(!op.path.contains(bad), "{} must not be reachable with a key", op.path);
             }
+            // The ticket email templates, status mail and blocked senders are service desk settings
+            // (`desk.manage`); mail server settings, the test send and the options stay out.
+            let desk_mail = op.path == "/settings/email"
+                || ["/settings/email/templates/", "/settings/email/preview", "/settings/email/status-notifications", "/settings/email/blocked-senders"]
+                    .iter()
+                    .any(|p| op.path.starts_with(p));
             for bad in ["/auth", "/users", "/settings", "/agent/", "/events", "/billing", "/invoices", "/api-keys", "/service-accounts", "/webhook"] {
-                assert!(!op.path.starts_with(bad), "{} must not be reachable with a key", op.path);
+                assert!(!op.path.starts_with(bad) || desk_mail, "{} must not be reachable with a key", op.path);
             }
         }
     }
@@ -1020,5 +1741,14 @@ mod tests {
         assert_eq!(doc["paths"]["/agents/{id}"]["get"]["parameters"][0]["name"], "id");
         assert_eq!(doc["paths"]["/tickets"]["post"]["x-rmm-access"], "write");
         assert!(doc["paths"]["/tickets/{id}"]["patch"]["requestBody"].is_object());
+        // The ticketing revamp's entities are in the document.
+        for p in ["/ticket-rules", "/assignment-pools", "/ticket-schedules", "/tickets/{id}/approvals", "/request-forms", "/boards/{id}", "/settings/email/templates/{event}",
+                  "/tickets/{id}/links", "/tickets/{id}/followers", "/tickets/{id}/assignees", "/saved-views", "/ticket-categories", "/tickets/kanban"] {
+            assert!(doc["paths"][p].is_object(), "{p} is documented");
+        }
+        assert_eq!(doc["paths"]["/settings/email/templates/{event}"]["put"]["parameters"][0]["schema"]["type"], "string");
+        assert!(doc["paths"]["/tickets"]["get"]["parameters"].as_array().unwrap().iter().any(|p| p["name"] == "status_category"));
+        assert!(doc["components"]["schemas"]["BoardIn"]["properties"]["access"].is_object());
+        assert!(doc["info"]["description"].as_str().unwrap().contains("ticket.approval_decided"));
     }
 }

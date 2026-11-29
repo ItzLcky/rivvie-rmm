@@ -55,7 +55,7 @@ pub fn refresh_open(st: &Arc<AppState>) {
                 tracing::warn!(ticket = %id, "recomputing SLA: {e}");
             }
         }
-        st.hub.publish(crate::hub::Event::Ticket { id: Uuid::nil(), client_id: None });
+        st.hub.publish(crate::hub::Event::Ticket { id: Uuid::nil(), client_id: None, board_id: None });
     });
 }
 
@@ -129,7 +129,7 @@ async fn save_holidays(tx: &mut sqlx::PgConnection, id: Uuid, list: &[HolidayIn]
 }
 
 pub async fn create_calendar(State(st): State<Arc<AppState>>, u: User, Json(mut b): Json<CalendarIn>) -> ApiResult<Json<Value>> {
-    u.require(Role::Admin)?;
+    u.desk_manage()?;
     let hours = b.validate()?;
     let id = Uuid::new_v4();
     let mut tx = st.db.begin().await?;
@@ -148,7 +148,7 @@ pub async fn create_calendar(State(st): State<Arc<AppState>>, u: User, Json(mut 
 }
 
 pub async fn update_calendar(State(st): State<Arc<AppState>>, u: User, Path(id): Path<Uuid>, Json(mut b): Json<CalendarIn>) -> ApiResult<Json<Value>> {
-    u.require(Role::Admin)?;
+    u.desk_manage()?;
     let hours = b.validate()?;
     let mut tx = st.db.begin().await?;
     let n = sqlx::query("UPDATE business_calendars SET name = $2, timezone = $3, hours = $4 WHERE id = $1")
@@ -171,7 +171,7 @@ pub async fn update_calendar(State(st): State<Arc<AppState>>, u: User, Path(id):
 }
 
 pub async fn remove_calendar(State(st): State<Arc<AppState>>, u: User, Path(id): Path<Uuid>) -> ApiResult<Json<Value>> {
-    u.require(Role::Admin)?;
+    u.desk_manage()?;
     let n = sqlx::query("DELETE FROM business_calendars WHERE id = $1").bind(id).execute(&st.db).await?.rows_affected();
     if n == 0 {
         return Err(ApiError::NotFound("calendar"));
@@ -316,7 +316,7 @@ async fn save_policy(tx: &mut sqlx::PgConnection, id: Uuid, b: &PolicyIn) -> sql
 }
 
 pub async fn create_policy(State(st): State<Arc<AppState>>, u: User, Json(mut b): Json<PolicyIn>) -> ApiResult<Json<Value>> {
-    u.require(Role::Admin)?;
+    u.desk_manage()?;
     b.validate(&st.db).await?;
     let id = Uuid::new_v4();
     let mut tx = st.db.begin().await?;
@@ -328,7 +328,7 @@ pub async fn create_policy(State(st): State<Arc<AppState>>, u: User, Json(mut b)
 }
 
 pub async fn update_policy(State(st): State<Arc<AppState>>, u: User, Path(id): Path<Uuid>, Json(mut b): Json<PolicyIn>) -> ApiResult<Json<Value>> {
-    u.require(Role::Admin)?;
+    u.desk_manage()?;
     let exists: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM sla_policies WHERE id = $1)").bind(id).fetch_one(&st.db).await?;
     if !exists {
         return Err(ApiError::NotFound("SLA policy"));
@@ -343,7 +343,7 @@ pub async fn update_policy(State(st): State<Arc<AppState>>, u: User, Path(id): P
 }
 
 pub async fn remove_policy(State(st): State<Arc<AppState>>, u: User, Path(id): Path<Uuid>) -> ApiResult<Json<Value>> {
-    u.require(Role::Admin)?;
+    u.desk_manage()?;
     let n = sqlx::query("DELETE FROM sla_policies WHERE id = $1").bind(id).execute(&st.db).await?.rows_affected();
     if n == 0 {
         return Err(ApiError::NotFound("SLA policy"));

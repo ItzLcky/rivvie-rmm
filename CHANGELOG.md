@@ -12,7 +12,7 @@ back, restore the backup taken before the upgrade (see
 
 ## [Unreleased]
 
-Migrations `0036` to `0052` are new (there is no `0025`).
+Migrations `0036` to `0059` are new (there is no `0025`).
 
 ### Added
 
@@ -131,8 +131,43 @@ Migrations `0036` to `0052` are new (there is no `0025`).
   `RMM_VULN_*_URL`, `RMM_NVD_API_KEY`, `RMM_VULN_SYNC_HOURS`. Migration `0048`. See
   [docs/design/vulnerabilities.md](docs/design/vulnerabilities.md).
 
+- **Ticketing revamp** (migrations `0053` to `0059`): the service desk now covers what
+  ConnectWise Manage and HaloPSA technicians expect. See
+  [docs/design/ticketing-revamp.md](docs/design/ticketing-revamp.md) and the decisions in
+  [docs/design/psa.md](docs/design/psa.md#ticketing-revamp-2026-11).
+  - Categories (three levels, per board) beside the ticket types; type defaults; per-status
+    portal label, colour, SLA pause, default status and resolution or time requirements; board
+    auto-close, waiting-on-client reminders and a reply mailbox. New permission `desk.manage`
+    (admins by default) for the service desk settings.
+  - Resources and followers besides the owner, parent and child tickets, ticket links, CC,
+    resolution, due date, snooze (follow-up), estimate, contract and billing on the ticket.
+  - Markdown replies, notes and resolutions with images, mentions and `#` references; HTML email
+    from editable templates (Company settings → Email) with the branded layout; mail on entering
+    a status; signatures; blocked senders; email a third party.
+  - The tickets list: views and saved views, a filter builder, grouping, kanban, a preview pane,
+    inline edits, bulk changes and CSV export.
+  - Rules, assignment pools, status transitions, approvals and recurring tickets (Company
+    settings → Service desk → Rules, Assignment, Transitions; Tickets → Recurring).
+  - The ticket page in three columns with tabs, ticket custom fields, client alert notes,
+    presence, an internal summary, pinned entries and a new-ticket drawer with Log a call.
+  - The request catalog and the portal ticket page (progress, CC, fields, approvals, reopen,
+    rating); suggested articles; the service desk dashboard and wallboard (Tickets → Dashboard);
+    the ticket analysis report.
+  - **Restricted boards** (`0059`): a board can be limited to teams and named people (Company
+    settings → Service desk → edit a board → Access). Nobody else sees its tickets anywhere:
+    lists, counts, search, reports, notifications, email, Web Push, webhooks or the API. The
+    client portal is unchanged.
+  - API v1 and the OpenAPI document cover the revamp's entities; new webhook events
+    `ticket.assigned`, `ticket.linked`, `ticket.approval_requested` and `ticket.approval_decided`.
+
 ### Changed
 
+- **"Mine" includes tickets where you are a resource**, not only the owner. Snoozed tickets
+  (a follow-up time in the future) are left out of the open views and counts until it passes.
+- **The SLA pause is a setting of each status** (seeded from the old rule: waiting on the client,
+  resolved and closed pause the clock), so nothing changes until a status is edited.
+- **Ticket mail is HTML** (with a text part) built from the templates. API and webhook ticket
+  payloads gain the new fields; existing fields and parameters are unchanged.
 - **Alerts can be without an agent** (migration `0041`): every alert carries its client
   (`alerts.client_id`, filled in for existing rows from the agent's site), and `agent_id` is null
   for alerts of monitors the server runs. In the API, `agent_id`, `hostname` and `site_name` of an

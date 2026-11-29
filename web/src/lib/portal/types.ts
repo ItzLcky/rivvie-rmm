@@ -25,6 +25,9 @@ export interface PortalMe {
 	attachment_max_mb?: number;
 	/** The contact's client's branding over the instance's (older servers: absent). */
 	branding?: Branding;
+	/** Approvals waiting on this contact, and whether the request catalog has forms (T5; older servers: absent). */
+	approvals_pending?: number;
+	catalog?: boolean;
 }
 
 export interface PortalInfo {
@@ -40,6 +43,8 @@ export interface PortalTicket {
 	subject: string;
 	status_name: string;
 	status_category: StatusCategory;
+	/** The board's client-facing name for the status; '' = the portal's wording for the category (T5). */
+	portal_label?: string;
 	priority: number;
 	contact_name: string | null;
 	created_at: string;
@@ -53,6 +58,8 @@ export interface PortalEvent {
 	author_kind: 'staff' | 'contact';
 	author_name: string;
 	body: string;
+	/** 'md' when the body is Markdown. */
+	format?: string | null;
 	created_at: string;
 }
 
@@ -65,11 +72,44 @@ export interface PortalAttachment {
 	created_at: string;
 }
 
+export interface PortalField {
+	name: string; label: string; description: string; kind: 'text' | 'number' | 'bool' | 'date' | 'select'; options: string[];
+	value: string | number | boolean | null; editable: boolean;
+}
+
+export interface PortalApprovalStep {
+	id: string; step: number; state: 'pending' | 'approved' | 'rejected'; comment: string; waiting: boolean; asked_at: string | null; decided_at: string | null;
+}
+
 export interface PortalTicketDetail extends PortalTicket {
 	events: PortalEvent[];
 	attachments: PortalAttachment[];
 	merged_into_number: number | null;
+	// T5
+	resolved_at?: string | null;
+	cc?: string[];
+	can_edit_cc?: boolean;
+	fields?: PortalField[];
+	approval_state?: 'none' | 'pending' | 'approved' | 'rejected';
+	approvals?: PortalApprovalStep[];
+	csat?: { rating: 'good' | 'bad' | null; comment: string; answered_at: string | null } | null;
+	can_rate?: boolean;
+	reopen_until?: string | null;
+	can_reopen?: boolean;
 }
+
+/** An approval waiting on the signed-in contact. */
+export interface PortalApproval {
+	id: string; step: number; asked_at: string; ticket_id: string; number: number; subject: string; description: string; format: string | null;
+	requested_by: string;
+	/** The contact may open the request itself. */
+	can_open: boolean;
+}
+
+export interface CatalogQuestion {
+	id: string; label: string; help: string; kind: 'text' | 'long' | 'number' | 'date' | 'select' | 'checkbox' | 'file'; required: boolean; options: string[];
+}
+export interface CatalogForm { id: string; name: string; description: string; icon: string; questions: CatalogQuestion[] }
 
 export interface KbSummary {
 	id: string;

@@ -35,7 +35,9 @@ export const categories: { value: StatusCategory; label: string; tone: Tone; hin
 ];
 export const categoryOf = (c: StatusCategory) => categories.find((x) => x.value === c) ?? categories[1];
 
-export const sourceLabels: Record<string, string> = { dashboard: 'Dashboard', email: 'Email', alert: 'Alert', portal: 'Portal', api: 'API', agent: 'From device' };
+export const sourceLabels: Record<string, string> = {
+	dashboard: 'Dashboard', email: 'Email', alert: 'Alert', portal: 'Portal', api: 'API', agent: 'From device', phone: 'Phone', recurring: 'Recurring', rule: 'Rule'
+};
 
 export const ticketNumber = (n: number) => `T-${n}`;
 
@@ -67,3 +69,10 @@ export function ticketMeta(fresh = false): Promise<TicketMeta> {
 	}
 	return metaPromise;
 }
+
+/** Where a ticket attachment downloads from; `inline` shows images in the page. */
+export const attachmentHref = (ticketId: string, a: { id: string }, inline = false) => `/api/tickets/${ticketId}/attachments/${a.id}${inline ? '?inline=1' : ''}`;
+export const isImage = (a: { content_type: string }) => ['image/png', 'image/jpeg', 'image/gif', 'image/webp'].includes(a.content_type);
+
+/** Status categories that count as finished. */
+export const DONE: StatusCategory[] = ['resolved', 'closed'];

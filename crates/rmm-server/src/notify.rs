@@ -499,6 +499,8 @@ async fn render_ticket(st: &AppState, ticket_id: Uuid, event: &str, data: &Value
     let (status, severity) = match event {
         "sla_breach" => (format!("{} target missed", crate::sla::target_label(target)), "critical"),
         "sla_warning" => (format!("{} due soon", crate::sla::target_label(target)), "warning"),
+        // A ticket rule's "notify a channel" (T3).
+        "reminder" if data["headline"].is_string() => (data["headline"].as_str().unwrap_or_default().to_string(), "warning"),
         _ => ("New ticket".to_string(), if t.priority <= 2 { "warning" } else { "info" }),
     };
     let headline = format!("{status}: T-{} {}", t.number, t.subject);

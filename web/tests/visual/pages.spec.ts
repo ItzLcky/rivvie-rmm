@@ -102,8 +102,12 @@ const pages: [string, string][] = [
 	['account', '/account'],
 	['tickets', '/tickets'],
 	['tickets-triage', '/tickets?view=triage'],
+	['tickets-grouped', '/tickets?group=status'],
+	['tickets-kanban', '/tickets?board=b-desk&layout=board'],
+	['tickets-filtered', '/tickets?priority=1%2C2&created_from=-7d'],
 	['ticket', '/tickets/t-1'],
 	['ticket-alert', '/tickets/t-2'],
+	['ticket-conversation', '/tickets/t-comms'],
 	['client-tickets', '/clients/c-acme?tab=tickets'],
 	['client-contacts', '/clients/c-acme?tab=contacts'],
 	['client-docs', '/clients/c-acme?tab=docs&doc=d-network'],
@@ -118,6 +122,10 @@ const pages: [string, string][] = [
 	['client-fields', '/clients/c-acme?tab=fields'],
 	['settings-fields', '/settings/fields'],
 	['service-desk', '/settings/service-desk'],
+	['settings-email', '/settings/email'],
+	['settings-email-status', '/settings/email?tab=status'],
+	['settings-email-options', '/settings/email?tab=options'],
+	['settings-email-blocked', '/settings/email?tab=blocked'],
 	['settings-api', '/settings/api-keys'],
 	['settings-webhooks', '/settings/webhooks'],
 	['settings-siem', '/settings/siem'],
@@ -155,7 +163,17 @@ const pages: [string, string][] = [
 	['agent-vulnerabilities', '/agents/a-3?tab=vulnerabilities'],
 	['agent-vulnerabilities-windows', '/agents/a-1?tab=vulnerabilities'],
 	['agent-vulnerabilities-unassessed', '/agents/a-7?tab=vulnerabilities'],
-	['policy-new-vulnerability', '/policies/sets/00000000-0000-4000-8001-000000000000?section=alerts&item=new&kind=vulnerability']
+	['policy-new-vulnerability', '/policies/sets/00000000-0000-4000-8001-000000000000?section=alerts&item=new&kind=vulnerability'],
+	// Portal, knowledge and reporting (T5).
+	['tickets-dashboard', '/tickets/dashboard'],
+	['tickets-wallboard', '/tickets/dashboard?wall=1'],
+	['reports-tickets', '/reports?tab=tickets'],
+	['service-desk-catalog', '/settings/service-desk/catalog'],
+	['portal-ticket', '/portal/tickets/pt-1'],
+	['portal-ticket-resolved', '/portal/tickets/pt-2'],
+	['portal-new', '/portal/tickets/new'],
+	['portal-new-form', '/portal/tickets/new?form=rf-laptop'],
+	['portal-approvals', '/portal/approvals']
 ];
 const phone: [string, string][] = [
 	['dashboard', '/'],
@@ -178,7 +196,15 @@ const phone: [string, string][] = [
 	['security-hunt', '/security?tab=hunt'],
 	['agent-security-realtime', '/agents/a-6?tab=security'],
 	['tickets', '/tickets'],
+	['tickets-kanban', '/tickets?board=b-desk&layout=board'],
+	['tickets-dashboard', '/tickets/dashboard'],
+	['portal-ticket', '/portal/tickets/pt-1'],
+	['portal-new-form', '/portal/tickets/new?form=rf-laptop'],
 	['ticket', '/tickets/t-1'],
+	['ticket-conversation', '/tickets/t-comms'],
+	['settings-email', '/settings/email'],
+	['ticket-details', '/tickets/t-1?tab=details'],
+	['ticket-client', '/tickets/t-1?tab=client'],
 	['policies', '/policies'],
 	['policy-set', '/policies/sets/ps-acme-win'],
 	['policy-set-patching', '/policies/sets/ps-acme-tills?section=patching'],
@@ -583,6 +609,213 @@ for (const theme of ['light', 'dark'] as const) {
 			await expect(page).toHaveURL(/\/tickets\/t-1$/);
 			await page.waitForTimeout(400);
 			await expect(page).toHaveScreenshot(`${theme}-ticket-doc.png`);
+		});
+
+		// Ticketing core (T0): the category tree, status and type options, the resolution composer.
+		const axe = async (page: import('@playwright/test').Page) => {
+			const r = await new AxeBuilder({ page }).withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa']).analyze();
+			expect(r.violations.filter((v) => v.impact === 'serious' || v.impact === 'critical').map((v) => v.id)).toEqual([]);
+		};
+		test('ticket categories editor', async ({ page }) => {
+			await mockApi(page);
+			await page.goto('/settings/service-desk');
+			await settle(page);
+			await page.locator('section[aria-labelledby="cats-h"]').getByRole('button', { name: 'Edit' }).click();
+			const dialog = page.getByRole('dialog', { name: 'Categories' });
+			await expect(dialog.getByRole('textbox', { name: 'Item name' }).first()).toHaveValue('Toner and drums');
+			await settle(page);
+			await expect(page).toHaveScreenshot(`${theme}-ticket-categories.png`);
+			await axe(page);
+		});
+		test('board status options', async ({ page }) => {
+			await mockApi(page);
+			await page.goto('/settings/service-desk');
+			await settle(page);
+			await page.getByRole('button', { name: 'Edit Service Desk' }).click();
+			const dialog = page.getByRole('dialog', { name: 'Edit Service Desk' });
+			await dialog.getByRole('button', { name: 'Show options for Resolved' }).click();
+			await expect(dialog.getByRole('checkbox', { name: 'Needs a resolution to move here' })).toBeVisible();
+			await settle(page);
+			await expect(page).toHaveScreenshot(`${theme}-board-status-options.png`);
+			await axe(page);
+		});
+		test('restricted board access', async ({ page }) => {
+			await mockApi(page);
+			await page.goto('/settings/service-desk');
+			await settle(page);
+			await expect(page.getByText('Restricted', { exact: true })).toBeVisible();
+			await page.getByRole('button', { name: 'Edit Alerts' }).click();
+			const dialog = page.getByRole('dialog', { name: 'Edit Alerts' });
+			const restricted = dialog.getByRole('switch', { name: /Restricted/ });
+			await expect(restricted).toBeChecked();
+			await expect(dialog.getByRole('checkbox', { name: 'Terry Tech' })).toBeChecked();
+			await expect(dialog.getByRole('checkbox', { name: 'Dana Admin' })).not.toBeChecked();
+			await restricted.scrollIntoViewIfNeeded();
+			await settle(page);
+			await expect(page).toHaveScreenshot(`${theme}-board-access.png`);
+			await axe(page);
+		});
+		test('ticket types with defaults', async ({ page }) => {
+			await mockApi(page);
+			await page.goto('/settings/service-desk');
+			await settle(page);
+			await page.locator('section[aria-labelledby="types-h"]').getByRole('button', { name: 'Edit' }).click();
+			const dialog = page.getByRole('dialog', { name: 'Ticket types' });
+			await dialog.getByRole('button', { name: 'Show options for Service request' }).click();
+			await expect(dialog.getByRole('checkbox', { name: 'Needs approval' })).toBeVisible();
+			await settle(page);
+			await expect(page).toHaveScreenshot(`${theme}-ticket-types.png`);
+			await axe(page);
+		});
+		test('ticket list peek', async ({ page }) => {
+			await mockApi(page);
+			await page.goto('/tickets');
+			await settle(page);
+			await page.getByRole('row').filter({ hasText: 'Printer on the second floor' }).locator('td').last().click();
+			await expect(page.getByRole('region', { name: 'Ticket preview' }).getByRole('heading', { name: 'Printer on the second floor prints blank pages' })).toBeVisible();
+			await settle(page);
+			await expect(page).toHaveScreenshot(`${theme}-tickets-peek.png`);
+			await axe(page);
+		});
+		test('ticket list filter editor', async ({ page }) => {
+			await mockApi(page);
+			await page.goto('/tickets?priority=1%2C2');
+			await settle(page);
+			await page.getByRole('button', { name: /^Priority: / }).click();
+			await expect(page.getByRole('checkbox', { name: 'P1 · Critical' })).toBeChecked();
+			await settle(page);
+			await expect(page).toHaveScreenshot(`${theme}-tickets-filter.png`);
+			await axe(page);
+		});
+		test('ticket resolution composer', async ({ page }) => {
+			await mockApi(page);
+			await page.goto('/tickets/t-1');
+			await settle(page);
+			await page.getByRole('radio', { name: 'Resolution' }).or(page.getByRole('button', { name: 'Resolution', exact: true })).click();
+			await page.getByRole('textbox', { name: 'Resolution' }).fill('Replaced the drum; test page prints clean.');
+			await settle(page);
+			await expect(page.getByRole('form', { name: 'Reply, add a note, resolve or email someone' })).toHaveScreenshot(`${theme}-ticket-resolution.png`);
+		});
+
+		// Conversation and email (T1).
+		test('email template editor', async ({ page }) => {
+			await mockApi(page);
+			await page.goto('/settings/email');
+			await settle(page);
+			await page.getByRole('button', { name: 'Edit Reply from a technician' }).click();
+			const dialog = page.getByRole('dialog', { name: 'Reply from a technician' });
+			await dialog.getByRole('button', { name: 'Preview', exact: true }).click();
+			await expect(dialog.getByText('Subject: Update on Printer')).toBeVisible();
+			await settle(page);
+			await expect(page).toHaveScreenshot(`${theme}-email-template.png`);
+			// The preview is a sandboxed frame axe can't enter; the email inside is ours.
+			const r = await new AxeBuilder({ page }).exclude('iframe').withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa']).analyze();
+			expect(r.violations.filter((v) => v.impact === 'serious' || v.impact === 'critical').map((v) => v.id)).toEqual([]);
+		});
+		test('composer mention suggestions', async ({ page }) => {
+			await mockApi(page);
+			await page.goto('/tickets/t-comms');
+			await settle(page);
+			const form = page.getByRole('form', { name: 'Reply, add a note, resolve or email someone' });
+			await form.getByRole('radio', { name: 'Internal note' }).or(form.getByRole('button', { name: 'Internal note', exact: true })).click();
+			await form.getByRole('textbox', { name: 'Note' }).fill('Over to you @Te');
+			await form.getByRole('textbox', { name: 'Note' }).press('End');
+			await expect(form.getByRole('option', { name: 'Terry Tech' })).toBeVisible();
+			await settle(page);
+			await expect(form).toHaveScreenshot(`${theme}-composer-mention.png`);
+			await form.getByRole('textbox', { name: 'Note' }).press('Enter');
+			await expect(form.getByRole('textbox', { name: 'Note' })).toHaveValue('Over to you @Terry Tech ');
+			await form.getByRole('button', { name: 'Preview' }).click();
+			await expect(form.getByLabel('Preview').locator('.mention')).toHaveText('@Terry Tech');
+		});
+		test('composer email someone', async ({ page }) => {
+			await mockApi(page);
+			await page.goto('/tickets/t-comms');
+			await settle(page);
+			const reply = page.getByRole('article', { name: 'Reply from Dana Admin' });
+			await reply.getByRole('button', { name: 'Actions for this entry' }).click();
+			await page.getByRole('menuitem', { name: 'Email this to someone' }).click();
+			const form = page.getByRole('form', { name: 'Reply, add a note, resolve or email someone' });
+			await expect(form.getByText('Quoting')).toBeVisible();
+			await form.getByRole('textbox', { name: 'Send to' }).fill('orders@parts.example,');
+			await form.getByRole('textbox', { name: 'Email' }).fill('Any update on the roller?');
+			await settle(page);
+			await expect(form).toHaveScreenshot(`${theme}-composer-forward.png`);
+			await axe(page);
+		});
+
+		// Ticket workspace (T4): the page's tabs, the tablet layout, prev/next, the new-ticket drawer, presence, fields.
+		for (const tab of ['tasks', 'time', 'related', 'activity']) {
+			test(`ticket ${tab} tab`, async ({ page }) => {
+				await mockApi(page);
+				await page.goto(`/tickets/t-1?tab=${tab}`);
+				await settle(page);
+				await expect(page).toHaveScreenshot(`${theme}-ticket-${tab}.png`, { fullPage: true });
+				await axe(page);
+			});
+		}
+		test('ticket on a tablet', async ({ page }) => {
+			await page.setViewportSize({ width: 1024, height: 900 });
+			await mockApi(page);
+			await page.goto('/tickets/t-1');
+			await settle(page);
+			await expect(page.getByRole('tab', { name: 'Client' })).toBeVisible();
+			await expect(page).toHaveScreenshot(`${theme}-ticket-tablet.png`, { fullPage: true });
+			await page.getByRole('tab', { name: 'Client' }).click();
+			await expect(page.getByRole('heading', { name: 'Their devices' })).toBeVisible();
+			await settle(page);
+			await expect(page).toHaveScreenshot(`${theme}-ticket-tablet-client.png`, { fullPage: true });
+		});
+		test('ticket presence and previous / next', async ({ page }) => {
+			await page.addInitScript(() => sessionStorage.setItem('tickets:list-query', 'view=all'));
+			await mockApi(page);
+			await page.goto('/tickets/t-1');
+			await settle(page);
+			await expect(page.getByText('Terry Tech is replying.')).toBeVisible();
+			await expect(page.getByRole('navigation', { name: 'Tickets in your list' })).toBeVisible();
+			await expect(page.locator('header').first()).toHaveScreenshot(`${theme}-ticket-header.png`);
+			await axe(page);
+		});
+		test('ticket subject and status', async ({ page }) => {
+			await mockApi(page);
+			await page.goto('/tickets/t-1');
+			await settle(page);
+			await page.getByRole('button', { name: 'Edit subject' }).click();
+			await expect(page.getByRole('textbox', { name: 'Subject' })).toBeFocused();
+			await page.keyboard.press('Escape');
+			await page.getByRole('button', { name: 'Change status' }).click();
+			await expect(page.getByRole('menuitem', { name: /Waiting on client/ }).first()).toBeVisible();
+			await page.waitForTimeout(300);
+			await expect(page).toHaveScreenshot(`${theme}-ticket-status-menu.png`);
+		});
+		test('new ticket drawer', async ({ page }) => {
+			await mockApi(page);
+			await page.goto('/clients/c-acme?tab=tickets');
+			await settle(page);
+			await page.getByRole('button', { name: 'New ticket', exact: true }).click();
+			const drawer = page.getByRole('dialog', { name: 'New ticket' });
+			await expect(drawer.getByLabel('Subject')).toBeVisible();
+			await drawer.getByLabel('Type').selectOption({ label: 'Incident' });
+			await expect(drawer.getByLabel('Room')).toBeVisible();
+			await expect(drawer.getByRole('button', { name: 'Open ticket' })).toBeDisabled();
+			await settle(page);
+			await expect(page).toHaveScreenshot(`${theme}-new-ticket.png`);
+			await axe(page);
+			await drawer.getByRole('radio', { name: 'Log a call' }).or(drawer.getByRole('button', { name: 'Log a call' })).click();
+			await expect(page.getByRole('dialog', { name: 'Log a call' }).getByLabel('Minutes on the call')).toBeVisible();
+			await page.waitForTimeout(300);
+			await expect(page).toHaveScreenshot(`${theme}-log-call.png`);
+		});
+		test('ticket field settings', async ({ page }) => {
+			await mockApi(page);
+			await page.goto('/settings/fields');
+			await settle(page);
+			await page.getByRole('button', { name: 'Edit PO number' }).click();
+			const dialog = page.getByRole('dialog', { name: 'Edit PO number' });
+			await expect(dialog.getByRole('checkbox', { name: 'Service Desk' })).toBeChecked();
+			await settle(page);
+			await expect(page).toHaveScreenshot(`${theme}-ticket-field.png`);
+			await axe(page);
 		});
 
 		test('report schedule drawer', async ({ page }) => {

@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
-	import { ChevronRight, Plus, Search, Ticket } from '@lucide/svelte';
+	import { ChevronRight, Plus, Search, ShieldCheck, Ticket } from '@lucide/svelte';
 	import { ago, datetime } from '#lib/format.js';
 	import { portal, qs } from '#lib/portal/api.js';
 	import { ticketNumber } from '#lib/portal/format.js';
@@ -73,6 +73,14 @@
 		<Button variant="primary" href="/portal/tickets/new" icon={Plus}>New request</Button>
 	</div>
 
+	{#if me.data?.approvals_pending}
+		<a href="/portal/approvals" class="border-accent/40 bg-accent-soft hover:bg-accent-soft/70 flex items-center gap-2 rounded-md border px-3 py-2 text-sm font-medium">
+			<ShieldCheck class="text-accent size-4 shrink-0" aria-hidden="true" />
+			<span class="flex-1">{me.data.approvals_pending === 1 ? 'A request is waiting for your approval.' : `${me.data.approvals_pending} requests are waiting for your approval.`}</span>
+			<ChevronRight class="size-4 shrink-0" aria-hidden="true" />
+		</a>
+	{/if}
+
 	<section class="card" aria-labelledby="tickets-h">
 		<h2 id="tickets-h" class="sr-only">Requests</h2>
 		<div class="border-border flex flex-wrap items-center gap-3 border-b px-4 py-3">
@@ -108,7 +116,7 @@
 									<span class="min-w-0 font-medium break-words group-focus-visible:underline">{t.subject}</span>
 								</div>
 								<div class="text-muted mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
-									<StatusBadge category={t.status_category} />
+									<StatusBadge category={t.status_category} label={t.portal_label} />
 									<span>Updated <time datetime={t.last_activity_at} title={datetime(t.last_activity_at)}>{ago(t.last_activity_at)}</time></span>
 									{#if me.data?.sees_all_tickets && t.contact_name}<span>From {t.contact_name}</span>{/if}
 								</div>

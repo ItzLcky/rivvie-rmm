@@ -1,12 +1,18 @@
 <script lang="ts">
 	import { page } from '$app/state';
-	import { ArrowLeft, CircleCheck, Download, GitMerge, Lock, Paperclip, Plus, Send } from '@lucide/svelte';
+	import { ArrowLeft, CircleCheck, Download, GitMerge, Lock, Paperclip, Pencil, Plus, RotateCcw, Send, ShieldCheck, ThumbsDown, ThumbsUp } from '@lucide/svelte';
 	import { ago, bytes, cx, datetime } from '#lib/format.js';
 	import { attachmentUrl, portal, PortalError } from '#lib/portal/api.js';
 	import { formWith, isDone, ticketNumber } from '#lib/portal/format.js';
 	import FilePicker from '#lib/portal/FilePicker.svelte';
+	import AnswerInput from '#lib/portal/AnswerInput.svelte';
+	import Body from '#lib/portal/Body.svelte';
+	import Progress from '#lib/portal/Progress.svelte';
 	import StatusBadge from '#lib/portal/StatusBadge.svelte';
-	import type { PortalAttachment, PortalEvent, PortalTicketDetail } from '#lib/portal/types.js';
+	import { loadMe } from '#lib/portal/me.svelte.js';
+	import type { PortalAttachment, PortalEvent, PortalField, PortalTicketDetail } from '#lib/portal/types.js';
+	import AddressChips from '#lib/components/ticket/AddressChips.svelte';
+	import Modal from '#lib/ui/Modal.svelte';
 	import { toast } from '#lib/toast.svelte.js';
 	import Button from '#lib/ui/Button.svelte';
 	import EmptyState from '#lib/ui/EmptyState.svelte';
@@ -99,6 +105,125 @@
 		}
 	}
 
+	// --- T5: approvals, rating, reopening, CC and fields -----------------------------------------
+	const waitingOnMe = $derived(t?.approvals?.find((a) => a.waiting) ?? null);
+	let approvalComment = $state('');
+	let deciding = $state<'approve' | 'reject' | null>(null);
+	async function decide(decision: 'approve' | 'reject') {
+		if (!waitingOnMe) return;
+		deciding = decision;
+		try {
+			await portal.post(`/approvals/${waitingOnMe.id}`, { decision, comment: approvalComment });
+			toast.success(decision === 'approve' ? 'Approved. Thank you.' : 'Rejected. The support team has been told.');
+			approvalComment = '';
+			await Promise.all([load(true), loadMe(true)]);
+		} catch (e) {
+			toast.error(e);
+		} finally {
+			deciding = null;
+		}
+	}
+
+	let rating = $state<'good' | 'bad' | null>(null);
+	let ratingComment = $state('');
+	let rated = $state(false);
+	let rating_busy = $state(false);
+	$effect(() => {
+		rating = t?.csat?.rating ?? null;
+		ratingComment = t?.csat?.comment ?? '';
+		rated = !!t?.csat?.rating;
+	});
+	async function rate() {
+		if (!rating) return;
+		rating_busy = true;
+		try {
+			await portal.post(`/tickets/${id}/csat`, { rating, comment: ratingComment });
+			rated = true;
+			toast.success('Thanks for your feedback');
+			await load(true);
+		} catch (e) {
+			toast.error(e);
+		} finally {
+			rating_busy = false;
+		}
+	}
+
+	let reopening = $state(false);
+	let reopenReason = $state('');
+	let reopenBusy = $state(false);
+	async function reopen(e: SubmitEvent) {
+		e.preventDefault();
+		reopenBusy = true;
+		try {
+			await portal.post(`/tickets/${id}/reopen`, { reason: reopenReason });
+			toast.success('Reopened. We’ll take another look.');
+			reopening = false;
+			reopenReason = '';
+			await load(true);
+		} catch (e) {
+			toast.error(e);
+		} finally {
+			reopenBusy = false;
+		}
+	}
+
+	let ccEditing = $state(false);
+	let ccDraft = $state<string[]>([]);
+	let ccBusy = $state(false);
+	function editCc() {
+		ccDraft = [...(t?.cc ?? [])];
+		ccEditing = true;
+	}
+	async function saveCc() {
+		ccBusy = true;
+		try {
+			await portal.put(`/tickets/${id}/cc`, { cc: ccDraft });
+			ccEditing = false;
+			toast.success('Saved');
+			await load(true);
+		} catch (e) {
+			toast.error(e);
+		} finally {
+			ccBusy = false;
+		}
+	}
+
+	const shownFields = $derived(t?.fields ?? []);
+	const editable = $derived(shownFields.some((f) => f.editable));
+	let fieldsEditing = $state(false);
+	let fieldDraft = $state<Record<string, string>>({});
+	let fieldsBusy = $state(false);
+	const asText = (v: PortalField['value']) => (v === null || v === undefined ? '' : String(v));
+	function showValue(f: PortalField): string {
+		if (f.value === null || f.value === undefined || f.value === '') return '–';
+		if (f.kind === 'bool') return f.value ? 'Yes' : 'No';
+		if (f.kind === 'date' && typeof f.value === 'string') return new Date(`${f.value}T00:00:00`).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' });
+		return String(f.value);
+	}
+	function editFields() {
+		fieldDraft = Object.fromEntries(shownFields.filter((f) => f.editable).map((f) => [f.name, asText(f.value)]));
+		fieldsEditing = true;
+	}
+	async function saveFields(e: SubmitEvent) {
+		e.preventDefault();
+		const values: Record<string, string | boolean | null> = {};
+		for (const f of shownFields.filter((x) => x.editable)) {
+			const v = fieldDraft[f.name] ?? '';
+			values[f.name] = f.kind === 'bool' ? v === 'true' : v.trim() === '' ? null : v;
+		}
+		fieldsBusy = true;
+		try {
+			await portal.put(`/tickets/${id}/fields`, { values });
+			fieldsEditing = false;
+			toast.success('Saved');
+			await load(true);
+		} catch (e) {
+			toast.error(e);
+		} finally {
+			fieldsBusy = false;
+		}
+	}
+
 	const verb = (e: PortalEvent) => (e.kind === 'created' ? 'opened the request' : e.author_kind === 'staff' ? 'replied' : 'wrote');
 </script>
 
@@ -145,14 +270,41 @@
 				<p class="text-muted font-mono text-xs">{ticketNumber(t.number)}</p>
 				<h1 class="mt-1 text-2xl font-medium break-words">{t.subject}</h1>
 				<div class="text-muted mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-sm">
-					<StatusBadge category={t.status_category} />
-					<span>Opened <time datetime={t.created_at} title={datetime(t.created_at)}>{ago(t.created_at)}</time>{#if t.contact_name} by {t.contact_name}{/if}</span>
+					<StatusBadge category={t.status_category} label={t.portal_label} />
+					<span>Opened <time datetime={t.created_at} title={datetime(t.created_at)}>{ago(t.created_at)}</time>{t.contact_name ? ` by ${t.contact_name}` : ''}</span>
 				</div>
 			</div>
-			{#if canResolve}
-				<Button icon={CircleCheck} loading={resolving} onclick={resolve}>Mark as resolved</Button>
-			{/if}
+			<div class="flex flex-wrap gap-2">
+				{#if t.can_reopen}<Button icon={RotateCcw} onclick={() => (reopening = true)}>Reopen</Button>{/if}
+				{#if canResolve}
+					<Button icon={CircleCheck} loading={resolving} onclick={resolve}>Mark as resolved</Button>
+				{/if}
+			</div>
 		</div>
+
+		{#if !t.merged_into}
+			<div class="card px-3 py-4 sm:px-6"><Progress category={t.status_category} /></div>
+		{/if}
+
+		{#if waitingOnMe}
+			<section class="card border-accent/40 space-y-3 p-4" aria-labelledby="approve-h">
+				<div class="flex items-start gap-3">
+					<ShieldCheck class="text-accent mt-0.5 size-5 shrink-0" aria-hidden="true" />
+					<div class="min-w-0">
+						<h2 id="approve-h" class="text-[0.9375rem] font-semibold tracking-tight">Your approval is needed</h2>
+						<p class="text-muted mt-0.5 text-sm">The support team is waiting for your decision before they go ahead.</p>
+					</div>
+				</div>
+				<label for="approve-comment" class="label">Comment <span class="text-muted font-normal">(optional)</span></label>
+				<Textarea id="approve-comment" rows={2} maxlength={5000} bind:value={approvalComment} disabled={!!deciding} />
+				<div class="flex flex-wrap justify-end gap-2">
+					<Button icon={ThumbsDown} loading={deciding === 'reject'} disabled={!!deciding} onclick={() => decide('reject')}>Reject</Button>
+					<Button icon={ThumbsUp} variant="primary" loading={deciding === 'approve'} disabled={!!deciding} onclick={() => decide('approve')}>Approve</Button>
+				</div>
+			</section>
+		{:else if t.approval_state === 'pending'}
+			<p class="border-border bg-sunken flex items-center gap-2 rounded-md border px-3 py-2 text-sm"><ShieldCheck class="text-muted size-4 shrink-0" aria-hidden="true" />Waiting for approval before work starts.</p>
+		{/if}
 
 		{#if t.merged_into}
 			<p class="border-border bg-sunken flex items-start gap-2 rounded-md border px-3 py-2 text-sm">
@@ -166,6 +318,8 @@
 			<p class="border-warning/40 bg-warning-soft text-warning rounded-md border px-3 py-2 text-sm font-medium">We're waiting for your reply on this request.</p>
 		{/if}
 
+		<div class="grid grid-cols-[minmax(0,1fr)] items-start gap-6 lg:grid-cols-[minmax(0,1fr)_17rem]">
+		<div class="min-w-0 space-y-6">
 		<section aria-labelledby="conv-h">
 			<h2 id="conv-h" class="sr-only">Conversation</h2>
 			<ol class="space-y-4">
@@ -193,7 +347,7 @@
 								<time class="text-muted ml-auto text-xs" datetime={e.created_at} title={datetime(e.created_at)}>{ago(e.created_at)}</time>
 							</header>
 							{#if e.body}
-								<div class="px-4 py-2 text-sm break-words whitespace-pre-wrap">{e.body}</div>
+								<Body body={e.body} format={e.format} ticketId={id} class="px-4 py-2 text-sm" />
 							{:else if e.kind === 'created' && !list.length}
 								<p class="text-muted px-4 py-2 text-sm">No description.</p>
 							{:else}
@@ -224,7 +378,7 @@
 			<form class="card space-y-3 p-4" onsubmit={send} aria-labelledby="reply-h">
 				<h2 id="reply-h" class="text-[0.9375rem] font-semibold tracking-tight">Reply</h2>
 				{#if t.status_category === 'resolved'}
-					<p class="text-muted text-sm">This request is resolved. Sending a message reopens it.</p>
+					<p class="text-muted text-sm">This request is resolved. Sending a message reopens it{#if t.reopen_until} (until {new Date(t.reopen_until).toLocaleDateString(undefined, { day: 'numeric', month: 'short' })}, when it closes){/if}.</p>
 				{/if}
 				<label for="reply-body" class="sr-only">Your message</label>
 				<Textarea id="reply-body" rows={5} bind:value={body} onkeydown={keydown} placeholder="Write a message to the support team…" disabled={sending} />
@@ -235,5 +389,102 @@
 				{#if replyError}<p class="bg-danger-soft text-danger rounded-md px-3 py-2 text-sm" role="alert">{replyError}</p>{/if}
 			</form>
 		{/if}
+
+		{#if t.can_rate}
+			<section class="card space-y-3 p-4" aria-labelledby="rate-h">
+				<h2 id="rate-h" class="text-[0.9375rem] font-semibold tracking-tight">{rated ? 'Your feedback' : 'How did we do?'}</h2>
+				<div class="flex flex-wrap gap-2" role="radiogroup" aria-label="Rating">
+					{#each [{ v: 'good', l: 'Good', icon: ThumbsUp }, { v: 'bad', l: 'Not good', icon: ThumbsDown }] as const as o (o.v)}
+						<button
+							type="button"
+							role="radio"
+							aria-checked={rating === o.v}
+							class={cx(
+								'inline-flex h-9 items-center gap-2 rounded-md border px-3 text-sm font-medium transition-colors focus-visible:ring-2 focus-visible:ring-accent/40 focus-visible:outline-none',
+								rating === o.v ? (o.v === 'good' ? 'border-success bg-success-soft text-success' : 'border-danger bg-danger-soft text-danger') : 'border-border hover:bg-hover'
+							)}
+							onclick={() => ((rating = o.v), (rated = false))}><o.icon class="size-4" aria-hidden="true" />{o.l}</button
+						>
+					{/each}
+				</div>
+				{#if rating && !rated}
+					<label for="rate-comment" class="label">Anything you'd like to add? <span class="text-muted font-normal">(optional)</span></label>
+					<Textarea id="rate-comment" rows={2} maxlength={5000} bind:value={ratingComment} disabled={rating_busy} />
+					<div class="flex justify-end"><Button variant="primary" loading={rating_busy} onclick={rate}>Send feedback</Button></div>
+				{:else if rated}
+					<p class="text-muted text-sm">Thanks for telling us.{#if t.csat?.comment} You wrote: “{t.csat.comment}”{/if}</p>
+				{/if}
+			</section>
+		{/if}
+		</div>
+
+		<aside class="min-w-0 space-y-4" aria-label="Request details">
+			<section class="card p-4" aria-labelledby="cc-h">
+				<div class="mb-2 flex items-center justify-between gap-2">
+					<h2 id="cc-h" class="text-sm font-semibold">Copied on replies</h2>
+					{#if t.can_edit_cc && !ccEditing}<Button size="xs" variant="ghost" icon={Pencil} onclick={editCc}>Edit</Button>{/if}
+				</div>
+				{#if ccEditing}
+					<div class="border-border rounded-md border px-2 py-1.5"><AddressChips bind:values={ccDraft} label="Email addresses to copy" placeholder="name@example.com" /></div>
+					<p class="hint">They get our replies too. Press Enter after each address.</p>
+					<div class="mt-2 flex justify-end gap-2">
+						<Button size="sm" variant="ghost" onclick={() => (ccEditing = false)} disabled={ccBusy}>Cancel</Button>
+						<Button size="sm" variant="primary" loading={ccBusy} onclick={saveCc}>Save</Button>
+					</div>
+				{:else if t.cc?.length}
+					<ul class="space-y-1 text-sm">{#each t.cc as a (a)}<li class="truncate" title={a}>{a}</li>{/each}</ul>
+				{:else}
+					<p class="text-muted text-sm">Nobody else. Add colleagues who should see our replies.</p>
+				{/if}
+			</section>
+
+			{#if shownFields.length}
+				<section class="card p-4" aria-labelledby="fields-h">
+					<div class="mb-2 flex items-center justify-between gap-2">
+						<h2 id="fields-h" class="text-sm font-semibold">Details</h2>
+						{#if editable && !fieldsEditing}<Button size="xs" variant="ghost" icon={Pencil} onclick={editFields}>Edit</Button>{/if}
+					</div>
+					{#if fieldsEditing}
+						<form class="space-y-3" onsubmit={saveFields}>
+							{#each shownFields as f (f.name)}
+								{#if f.editable}
+									<div>
+										{#if f.kind !== 'bool'}<label class="label" for="pf-{f.name}">{f.label}</label>{/if}
+										<AnswerInput id="pf-{f.name}" kind={f.kind} options={f.options} label={f.label} bind:value={fieldDraft[f.name]} disabled={fieldsBusy} />
+										{#if f.description}<p class="hint">{f.description}</p>{/if}
+									</div>
+								{:else}
+									<div><div class="text-muted text-xs">{f.label}</div><div class="text-sm">{showValue(f)}</div></div>
+								{/if}
+							{/each}
+							<div class="flex justify-end gap-2">
+								<Button size="sm" variant="ghost" onclick={() => (fieldsEditing = false)} disabled={fieldsBusy}>Cancel</Button>
+								<Button size="sm" variant="primary" type="submit" loading={fieldsBusy}>Save</Button>
+							</div>
+						</form>
+					{:else}
+						<dl class="space-y-2">
+							{#each shownFields as f (f.name)}
+								<div><dt class="text-muted text-xs">{f.label}</dt><dd class="text-sm break-words">{showValue(f)}</dd></div>
+							{/each}
+						</dl>
+					{/if}
+				</section>
+			{/if}
+		</aside>
+		</div>
 	{/if}
 </div>
+
+{#if reopening && t}
+	<Modal title="Reopen this request" description="Tell us what's still wrong, and we'll pick it up again." onclose={() => (reopening = false)}>
+		<form id="reopen-form" onsubmit={reopen}>
+			<label for="reopen-reason" class="label">What's still wrong?</label>
+			<Textarea id="reopen-reason" rows={4} maxlength={5000} bind:value={reopenReason} disabled={reopenBusy} />
+		</form>
+		{#snippet footer()}
+			<Button variant="ghost" onclick={() => (reopening = false)} disabled={reopenBusy}>Cancel</Button>
+			<Button variant="primary" type="submit" form="reopen-form" icon={RotateCcw} loading={reopenBusy}>Reopen</Button>
+		{/snippet}
+	</Modal>
+{/if}

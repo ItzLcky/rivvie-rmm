@@ -57,6 +57,20 @@
 //!
 //! `RMM_E2E_ONLY=disk_encryption` and `RMM_E2E_ONLY=local_admin` run only those sections
 //! (BitLocker escrow and local admin rotation, through the agent's fakes).
+//! `RMM_E2E_ONLY=ticketing_core` runs only the ticketing core section (categories, status
+//! behaviour, parent and child tickets, snoozing, resources and followers; after enrollment).
+//! `RMM_E2E_ONLY=ticket_rules` runs only the workflow and automation section (rules, pools,
+//! transitions, approvals, recurring tickets, waiting-on-client reminders; after enrollment).
+//! `RMM_E2E_ONLY=ticket_views` runs only the ticket list section (filters, grouping, kanban,
+//! unread, tags, bulk, export, saved views; after enrollment).
+//! `RMM_E2E_ONLY=ticket_comms` runs only the conversation and email section (Markdown and HTML
+//! mail, templates, status notifications, mentions, vendors, blocked senders; after enrollment).
+//! `RMM_E2E_ONLY=ticket_workspace` runs only the ticket workspace section (custom fields on
+//! tickets, links, presence, alert notes, context and devices, convert).
+//! `RMM_E2E_ONLY=ticket_portal` runs only the portal, knowledge and reporting section (the request
+//! catalog, the portal ticket page and approvals, article suggestions, the dashboard, ticket analysis).
+//! `RMM_E2E_ONLY=ticket_board_access` runs only the restricted boards section (T6: who gets a
+//! restricted board's tickets, across every surface that reads them).
 //! `RMM_E2E_ONLY=tray` runs only the tray app section (the headless `rmm-agent tray` over a1's
 //! real Unix socket).
 //!
@@ -139,6 +153,7 @@ impl Server {
             .env("RMM_CONTENT_SOAK_MINUTES", "0")
             .env("RMM_DATA_KEY", data_key)
             .env("RMM_SLA_SWEEP_SECS", "2")
+            .env("RMM_RULES_SWEEP_SECS", "2")
             // Small enough to test the limit quickly, over the 8 MB that other requests get.
             .env("RMM_ATTACHMENT_MAX_MB", ATTACHMENT_MAX_MB.to_string())
             .env("RMM_XERO_AUTH_URL", format!("{}/xero/authorize", ACCT_URL.get().map(String::as_str).unwrap_or("http://127.0.0.1:9")))
@@ -645,6 +660,41 @@ async fn run(server: &mut Server, db: &sqlx::PgPool, dir: &Path) -> Result<(), S
     }
     if std::env::var("RMM_E2E_ONLY").as_deref() == Ok("uptime") {
         uptime(server, &url, &admin, db, dir, &id1, a_id, a_site, b_id).await;
+        a1.kill();
+        return Ok(());
+    }
+    if std::env::var("RMM_E2E_ONLY").as_deref() == Ok("ticketing_core") {
+        ticketing_core(&url, &admin, db, a_id, b_id).await;
+        a1.kill();
+        return Ok(());
+    }
+    if std::env::var("RMM_E2E_ONLY").as_deref() == Ok("ticket_rules") {
+        ticket_rules(&url, &admin, db, a_id).await;
+        a1.kill();
+        return Ok(());
+    }
+    if std::env::var("RMM_E2E_ONLY").as_deref() == Ok("ticket_views") {
+        ticket_views(&url, &admin, db, a_id, b_id).await;
+        a1.kill();
+        return Ok(());
+    }
+    if std::env::var("RMM_E2E_ONLY").as_deref() == Ok("ticket_comms") {
+        ticket_comms(&url, &admin, db, a_id).await;
+        a1.kill();
+        return Ok(());
+    }
+    if std::env::var("RMM_E2E_ONLY").as_deref() == Ok("ticket_workspace") {
+        ticket_workspace(&url, &admin, db, &id1, a_id, b_id).await;
+        a1.kill();
+        return Ok(());
+    }
+    if std::env::var("RMM_E2E_ONLY").as_deref() == Ok("ticket_portal") {
+        ticket_portal(&url, &admin, db, a_id, b_id).await;
+        a1.kill();
+        return Ok(());
+    }
+    if std::env::var("RMM_E2E_ONLY").as_deref() == Ok("ticket_board_access") {
+        ticket_board_access(&url, &admin, db, a_id).await;
         a1.kill();
         return Ok(());
     }
@@ -1283,6 +1333,13 @@ async fn run(server: &mut Server, db: &sqlx::PgPool, dir: &Path) -> Result<(), S
         desktop(&url, &admin, dir, &id1).await;
     }
     tickets(&url, &admin, &id1, a_id, b_id).await;
+    ticketing_core(&url, &admin, db, a_id, b_id).await;
+    ticket_rules(&url, &admin, db, a_id).await;
+    ticket_views(&url, &admin, db, a_id, b_id).await;
+    ticket_comms(&url, &admin, db, a_id).await;
+    ticket_workspace(&url, &admin, db, &id1, a_id, b_id).await;
+    ticket_portal(&url, &admin, db, a_id, b_id).await;
+    ticket_board_access(&url, &admin, db, a_id).await;
     if all {
         security(&admin, dir, &id1, &id3).await;
         sensor(&url, &admin, db, dir, &id1, a_id, b_id).await;
@@ -1380,6 +1437,67 @@ async fn run(server: &mut Server, db: &sqlx::PgPool, dir: &Path) -> Result<(), S
     Ok(())
 }
 
+/// The tables of the ticketing revamp (migrations 0053-0059) the drill counts after a restore.
+/// `ticket_status_mail` is left out: it's an outbox the restored server drains.
+const DRILL_TICKETING_TABLES: &[&str] = &[
+    "ticket_categories", "ticket_assignees", "ticket_followers", "ticket_links", "ticket_tags", "email_templates", "board_status_notifications",
+    "blocked_senders", "saved_view_defaults", "ticket_reads", "ticket_rules", "ticket_rule_runs", "ticket_rule_fired", "assignment_pools",
+    "board_transitions", "status_approval_holds", "ticket_schedules", "ticket_approvals", "client_alert_notes", "request_forms",
+    "request_form_questions", "kb_article_uses", "board_access",
+];
+
+/// At least one row in each of [`DRILL_TICKETING_TABLES`] (whatever the e2e run left), on a board
+/// of its own so its transitions and approval hold change nothing else.
+async fn drill_ticketing_rows(admin: &Api, db: &sqlx::PgPool, a_id: &str, ticket: &str) {
+    let board = admin
+        .post("/boards", json!({ "name": "Drill desk", "statuses": [{ "name": "New", "category": "new", "is_default": true },
+            { "name": "Working", "category": "open" }, { "name": "Fixed", "category": "resolved" }, { "name": "Closed", "category": "closed" }] }))
+        .await["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let other = admin.post("/tickets", json!({ "subject": "Restore drill, linked", "client_id": a_id })).await["id"].as_str().unwrap().to_string();
+    let me: String = sqlx::query_scalar("SELECT id::text FROM users WHERE email = $1").bind(ADMIN_EMAIL).fetch_one(db).await.unwrap();
+    admin.post(&format!("/tickets/{ticket}/links"), json!({ "other_id": other, "kind": "related" })).await;
+    admin.post(&format!("/tickets/{ticket}/follow"), json!({})).await;
+    admin.post(&format!("/tickets/{ticket}/approvals"), json!({ "approvers": [{ "kind": "user", "user_id": me }] })).await;
+    admin.post("/ticket-schedules", json!({ "name": "Drill monthly", "client_id": a_id, "board_id": board, "subject": "Drill", "cron": "0 9 1 * *" })).await;
+    let seeds = [
+        "INSERT INTO ticket_categories (id, name) VALUES (gen_random_uuid(), 'Drill category')",
+        "INSERT INTO ticket_assignees (ticket_id, user_id, added_by) VALUES ($1::uuid, $2::uuid, $2::uuid) ON CONFLICT DO NOTHING",
+        "INSERT INTO tags (id, name) VALUES ('00000000-0000-4000-8059-000000000001', 'drill') ON CONFLICT DO NOTHING",
+        "INSERT INTO ticket_tags (ticket_id, tag_id) VALUES ($1::uuid, '00000000-0000-4000-8059-000000000001') ON CONFLICT DO NOTHING",
+        "INSERT INTO email_templates (event, subject, body_md) VALUES ('forward', 'Drill {{ticket.number}}', 'Drill.') ON CONFLICT DO NOTHING",
+        "INSERT INTO blocked_senders (id, pattern) VALUES (gen_random_uuid(), 'drill@blocked.example')",
+        "INSERT INTO saved_view_defaults (user_id, page, builtin) VALUES ($2::uuid, 'tickets', 'open') ON CONFLICT DO NOTHING",
+        "INSERT INTO ticket_reads (ticket_id, user_id) VALUES ($1::uuid, $2::uuid) ON CONFLICT DO NOTHING",
+        "INSERT INTO ticket_rules (id, name, trigger) VALUES ('00000000-0000-4000-8059-000000000002', 'Drill rule', 'created') ON CONFLICT DO NOTHING",
+        "INSERT INTO ticket_rule_runs (rule_id, ticket_id, trigger, ok, did) VALUES ('00000000-0000-4000-8059-000000000002', $1::uuid, 'created', true, '{drill}')",
+        "INSERT INTO ticket_rule_fired (rule_id, ticket_id, anchor) VALUES ('00000000-0000-4000-8059-000000000002', $1::uuid, now()) ON CONFLICT DO NOTHING",
+        "INSERT INTO assignment_pools (id, name) VALUES (gen_random_uuid(), 'Drill pool')",
+        "INSERT INTO board_transitions (board_id, from_status_id, to_status_id)
+           SELECT $3::uuid, a.id, b.id FROM board_statuses a, board_statuses b
+            WHERE a.board_id = $3::uuid AND b.board_id = $3::uuid AND a.name = 'New' AND b.name = 'Working'",
+        "INSERT INTO status_approval_holds (status_id) SELECT id FROM board_statuses WHERE board_id = $3::uuid AND name = 'New'",
+        "INSERT INTO client_alert_notes (id, client_id, body) VALUES (gen_random_uuid(), $4::uuid, 'Drill: no work without a PO')",
+        "INSERT INTO request_forms (id, name, board_id) VALUES ('00000000-0000-4000-8059-000000000003', 'Drill request', $3::uuid) ON CONFLICT DO NOTHING",
+        "INSERT INTO request_form_questions (id, form_id, label, kind) VALUES (gen_random_uuid(), '00000000-0000-4000-8059-000000000003', 'What broke?', 'text')",
+        "INSERT INTO kb_articles (id, title, body) VALUES ('00000000-0000-4000-8059-000000000004', 'Drill article', 'x') ON CONFLICT DO NOTHING",
+        "INSERT INTO kb_article_uses (article_id, ticket_id, kind, user_id) VALUES ('00000000-0000-4000-8059-000000000004', $1::uuid, 'link', $2::uuid)",
+        "INSERT INTO board_access (id, board_id, user_id) VALUES (gen_random_uuid(), $3::uuid, $2::uuid)",
+    ];
+    // The values are ids this run made (UUIDs), so they go in as literals: each seed uses some of them.
+    for q in seeds {
+        let lit = |id: &str| format!("'{}'", uuid::Uuid::parse_str(id).unwrap());
+        let q = q.replace("$1", &lit(ticket)).replace("$2", &lit(&me)).replace("$3", &lit(&board)).replace("$4", &lit(a_id));
+        sqlx::query(sqlx::AssertSqlSafe(q.clone())).execute(db).await.unwrap_or_else(|e| panic!("{q}: {e}"));
+    }
+    for t in DRILL_TICKETING_TABLES {
+        let (n,): (i64,) = sqlx::query_as(sqlx::AssertSqlSafe(format!("SELECT count(*) FROM {t}"))).fetch_one(db).await.unwrap();
+        assert!(n > 0, "the drill has a row in {t}");
+    }
+}
+
 /// Rows a restored backup has to give back (see the module docs, `RMM_E2E_DRILL`).
 async fn drill_expectations(server: &Server, admin: &Api, db: &sqlx::PgPool, admin_secret: &str, a_id: &str, path: &str) {
     const VAULT_PW: &str = "drill-vault-password";
@@ -1390,9 +1508,13 @@ async fn drill_expectations(server: &Server, admin: &Api, db: &sqlx::PgPool, adm
     let up: Value = admin.http.post(format!("{}/tickets/{ticket_id}/attachments", admin.base)).multipart(form).send().await.unwrap().json().await.unwrap();
     let attachment_id = up[0]["id"].as_str().unwrap().to_string();
     let item = admin.post(&format!("/clients/{a_id}/vault"), json!({ "name": "Drill item", "password": VAULT_PW })).await;
+    drill_ticketing_rows(admin, db, a_id, &ticket_id).await;
     // Tables that don't change once the server and agents are stopped.
     let mut counts = serde_json::Map::new();
-    for t in ["users", "clients", "tickets", "ticket_attachments", "ticket_events", "invoices", "vault_items", "vault_keys", "contacts", "client_docs", "mailboxes"] {
+    for t in ["users", "clients", "tickets", "ticket_attachments", "ticket_events", "invoices", "vault_items", "vault_keys", "contacts", "client_docs", "mailboxes"]
+        .into_iter()
+        .chain(DRILL_TICKETING_TABLES.iter().copied())
+    {
         let (n,): (i64,) = sqlx::query_as(sqlx::AssertSqlSafe(format!("SELECT count(*) FROM {t}"))).fetch_one(db).await.unwrap();
         counts.insert(t.into(), n.into());
     }
@@ -3359,6 +3481,23 @@ async fn previous_release_rows(admin: &Api, path: &str) {
     let t = admin.get(&format!("/tickets/{}", s("ticket_id"))).await;
     assert_eq!((t["subject"].as_str(), t["number"].as_i64()), (e["ticket_subject"].as_str(), e["ticket_number"].as_i64()), "{t}");
     assert!(t["agents"].as_array().unwrap().iter().any(|a| a["id"] == e["agent_id"]), "the ticket's linked agent: {t}");
+    // 0053's new columns read back with their defaults on an old ticket.
+    assert_eq!((t["billing"].as_str(), t["reopens"].as_i64(), t["cc"].clone(), t["resolution"].as_str()), (Some("default"), Some(0), json!([]), Some("")), "{t}");
+    assert!(t["category_id"].is_null() && t["parent_id"].is_null() && t["resources"] == json!([]), "{t}");
+    assert!(t["statuses"].as_array().unwrap().iter().any(|s| s["is_default"] == true), "its board has a default status: {t}");
+    // 0053: the SLA pause follows the old rule (waiting on the client, resolved, closed).
+    for st in t["statuses"].as_array().unwrap() {
+        let paused = matches!(st["category"].as_str(), Some("waiting_client" | "resolved" | "closed"));
+        assert_eq!(st["sla_pause"], paused, "the SLA pause of {st}");
+    }
+    // 0054: the old board's resolved status tells the contact; 0059: old boards aren't restricted.
+    let notes = admin.get("/settings/email/status-notifications").await;
+    let old_board = notes.as_array().unwrap().iter().find(|b| b["board_id"] == t["board_id"]).expect("the old board's status mail");
+    let resolved = old_board["statuses"].as_array().unwrap().iter().find(|s| s["category"] == "resolved").expect("a resolved status");
+    assert_eq!(resolved["rules"], json!([{ "audience": "contact", "template_event": "resolved" }]), "{resolved}");
+    let boards = admin.get("/boards").await;
+    let b = boards.as_array().unwrap().iter().find(|b| b["id"] == t["board_id"]).expect("the old board");
+    assert_eq!((b["restricted"].as_bool(), b["access"].clone()), (Some(false), json!({ "team_ids": [], "user_ids": [] })), "{b}");
     let found = admin.get(&format!("/search?q={}", url_escape(&s("hostname")))).await;
     assert!(found.to_string().contains(&s("agent_id")), "search finds the old agent: {found}");
     println!("previous release's rows: ok (client, agent with {} metric samples, ticket T-{})", points.as_array().unwrap().len(), e["ticket_number"]);
@@ -8547,7 +8686,7 @@ async fn fields_tags_notes_views(url: &str, admin: &Api, db: &sqlx::PgPool, dir:
         ("duplicate options", def("agent", "x4", "select", json!({ "options": ["a", "A"] }))),
         ("script-writable client field", def("client", "x5", "text", json!({ "script_writable": true }))),
         ("a client field limited to a client", def("client", "x6", "text", json!({ "client_id": a_id }))),
-        ("bad entity", def("ticket", "x7", "text", json!({}))),
+        ("bad entity", def("contact", "x7", "text", json!({}))),
     ] {
         assert_eq!(admin.call(Method::POST, "/custom-fields", Some(body)).await.0, StatusCode::BAD_REQUEST, "{what}");
     }
@@ -8569,7 +8708,7 @@ async fn fields_tags_notes_views(url: &str, admin: &Api, db: &sqlx::PgPool, dir:
     let seen = |defs: &Value| defs.as_array().unwrap().iter().map(|d| d["name"].as_str().unwrap().to_string()).collect::<Vec<_>>();
     assert!(seen(&tech_a.get("/custom-fields?entity=agent").await).iter().all(|n| n != "b_only"), "limited to B");
     assert!(seen(&tech_b.get("/custom-fields?entity=agent").await).contains(&"b_only".to_string()));
-    assert_eq!(tech_a.call(Method::GET, "/custom-fields?entity=ticket", None).await.0, StatusCode::BAD_REQUEST);
+    assert_eq!(tech_a.call(Method::GET, "/custom-fields?entity=contact", None).await.0, StatusCode::BAD_REQUEST);
     let (s, _) = admin.call(Method::PUT, &format!("/custom-fields/{tier_id}"), Some(json!({ "options": ["Gold", "Silver", "Bronze"], "label": "Support tier" }))).await;
     assert!(s.is_success());
     assert_eq!(admin.get("/custom-fields?entity=agent").await.as_array().unwrap().iter().find(|d| d["name"] == "tier").unwrap()["options"].as_array().unwrap().len(), 3);
@@ -8712,7 +8851,7 @@ async fn fields_tags_notes_views(url: &str, admin: &Api, db: &sqlx::PgPool, dir:
     assert_eq!((view["client_id"].as_str(), view["shared"].as_bool(), view["can_edit"].as_bool()), (Some(a_id), Some(false), Some(true)));
     let view_id = view["id"].as_str().unwrap().to_string();
     for (what, body) in [
-        ("another page", json!({ "page": "tickets", "name": "x", "query": "q=1" })),
+        ("a page without views", json!({ "page": "devices", "name": "x", "query": "q=1" })),
         ("an unknown key", json!({ "page": "agents", "name": "x", "query": "evil=1" })),
         ("a paging cursor", json!({ "page": "agents", "name": "x", "query": "after=abc" })),
         ("a client that isn't one", json!({ "page": "agents", "name": "x", "query": "client=nope" })),
@@ -9462,3 +9601,10 @@ include!("e2e_parts/identity.rs");
 include!("e2e_parts/device_security.rs");
 include!("e2e_parts/vulnerabilities.rs");
 include!("e2e_parts/tray.rs");
+include!("e2e_parts/ticketing_core.rs");
+include!("e2e_parts/ticket_portal.rs");
+include!("e2e_parts/ticket_rules.rs");
+include!("e2e_parts/ticket_views.rs");
+include!("e2e_parts/ticket_comms.rs");
+include!("e2e_parts/ticket_workspace.rs");
+include!("e2e_parts/ticket_board_access.rs");

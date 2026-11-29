@@ -30,6 +30,7 @@
 		clientId,
 		userId,
 		day,
+		note: initialNote,
 		onclose,
 		onsaved
 	}: {
@@ -39,12 +40,14 @@
 		clientId?: string;
 		userId?: string;
 		day?: string;
+		/** Prefills the note (the composer's "send and log time"). */
+		note?: string;
 		onclose: () => void;
 		onsaved?: (e: TimeEntry) => void;
 	} = $props();
 
 	// The editor works on a copy of what it was opened with.
-	const init = untrack(() => ({ entry, ticket, projectId, clientId, day }));
+	const init = untrack(() => ({ entry, ticket, projectId, clientId, day, note: initialNote }));
 	const original = init.entry;
 	const editing = !!original;
 	const locked = editing || !!init.ticket || !!init.projectId;
@@ -61,7 +64,7 @@
 	let time = $state(start ? localTime(start) : '');
 	let billable = $state(original?.billable ?? true);
 	let billableTouched = editing;
-	let note = $state(original?.note ?? '');
+	let note = $state(original?.note ?? init.note ?? '');
 	let pub = $state(false);
 	let saving = $state(false);
 	let error = $state('');

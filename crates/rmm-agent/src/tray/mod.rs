@@ -112,6 +112,7 @@ pub fn config_json(c: Option<&Config>) -> serde_json::Value {
     }
 }
 
+#[cfg_attr(target_os = "macos", allow(dead_code))] // used by the Linux and Windows tray and service code only
 /// The contact card as plain lines, for dialogs.
 pub fn contact_text(c: &Config) -> String {
     let k = &c.contact;
@@ -127,6 +128,7 @@ pub fn contact_text(c: &Config) -> String {
     lines.join("\n")
 }
 
+#[cfg_attr(target_os = "macos", allow(dead_code))] // used by the Linux and Windows tray and service code only
 /// Only http(s) links are opened.
 pub fn safe_url(u: &str) -> bool {
     (u.starts_with("https://") || u.starts_with("http://")) && u.len() < 2048 && !u.chars().any(|c| c.is_control() || c == '"' || c.is_whitespace())
@@ -265,6 +267,7 @@ impl Client {
     }
 }
 
+#[cfg_attr(target_os = "macos", allow(dead_code))] // used by the Linux and Windows tray and service code only
 /// What a long-lived tray shows.
 pub trait Ui: Send + Sync + 'static {
     fn config(&self, c: Option<Config>);
@@ -273,6 +276,7 @@ pub trait Ui: Send + Sync + 'static {
     fn notice(&self, text: &str, active: bool);
 }
 
+#[cfg_attr(target_os = "macos", allow(dead_code))] // used by the Linux and Windows tray and service code only
 /// Keeps a link to the service, reconnecting, until the process ends.
 pub async fn run_link(ui: Arc<dyn Ui>) {
     let mut backoff = Duration::from_secs(2);
@@ -286,6 +290,7 @@ pub async fn run_link(ui: Arc<dyn Ui>) {
     }
 }
 
+#[cfg_attr(target_os = "macos", allow(dead_code))] // used by the Linux and Windows tray and service code only
 async fn link_once(ui: Arc<dyn Ui>) -> Result<()> {
     let mut c = Client::connect(true).await?;
     c.send(&TrayToAgent::GetConfig).await?;
@@ -313,6 +318,7 @@ async fn link_once(ui: Arc<dyn Ui>) -> Result<()> {
     }
 }
 
+#[cfg_attr(target_os = "macos", allow(dead_code))] // used by the Linux and Windows tray and service code only
 /// Starts this tray again from the binary on disk (replaced by a self-update) and exits.
 fn restart() -> ! {
     info!("the agent was updated; restarting the tray");

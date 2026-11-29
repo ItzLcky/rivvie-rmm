@@ -9,13 +9,26 @@
 	let { children }: LayoutProps = $props();
 
 	// Admins see every section; others only the sections they have a part in: Billing with
-	// billing permissions, On-call for technicians (to put themselves on call).
+	// billing permissions, On-call for technicians (to put themselves on call), Service desk and
+	// SLAs with desk.manage.
 	const limited = $derived(
 		can('admin')
 			? null
-			: [...(can('technician') ? [{ value: '/settings/oncall', label: 'On-call' }] : []), ...(allowed('billing.read') ? [{ value: '/settings/billing', label: 'Billing' }] : [])]
+			: [
+					...(can('technician') ? [{ value: '/settings/oncall', label: 'On-call' }] : []),
+					...(can('technician') && allowed('desk.manage')
+						? [
+								{ value: '/settings/service-desk', label: 'Service desk' },
+								{ value: '/settings/email', label: 'Email' },
+								{ value: '/settings/sla', label: 'SLAs' }
+							]
+						: []),
+					...(allowed('billing.read') ? [{ value: '/settings/billing', label: 'Billing' }] : [])
+				]
 	);
-	const ok = $derived(!limited || limited.some((t) => t.value === page.url.pathname));
+	// Service desk has pages of its own (rules, pools, transitions) under its path.
+	const section = $derived(page.url.pathname.startsWith('/settings/service-desk/') ? '/settings/service-desk' : page.url.pathname);
+	const ok = $derived(!limited || limited.some((t) => t.value === section));
 	$effect(() => {
 		if (session.user && !ok) goto(limited?.[0]?.value ?? '/');
 	});
@@ -25,7 +38,7 @@
 <Tabs
 	label="Settings sections"
 	class="mb-5"
-	value={page.url.pathname}
+	value={section}
 	onchange={(v) => goto(v)}
 	items={limited ?? [
 		{ value: '/settings', label: 'General' },
@@ -35,6 +48,7 @@
 		{ value: '/settings/notifications', label: 'Notifications' },
 		{ value: '/settings/oncall', label: 'On-call' },
 		{ value: '/settings/service-desk', label: 'Service desk' },
+		{ value: '/settings/email', label: 'Email' },
 		{ value: '/settings/sla', label: 'SLAs' },
 		{ value: '/settings/documentation', label: 'Documentation' },
 		{ value: '/settings/fields', label: 'Fields & tags' },

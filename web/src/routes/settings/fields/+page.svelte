@@ -6,7 +6,9 @@
 	import { resource } from '#lib/resource.svelte.js';
 	import { attempt } from '#lib/toast.svelte.js';
 	import { clients, loadClients } from '#lib/scope.svelte.js';
-	import type { CustomField, FieldEntity, FieldKind, Tag, TagColor } from '#lib/types.js';
+	import type { CustomField, FieldEntity, FieldKind, RequiredOn, Tag, TagColor, TicketMeta } from '#lib/types.js';
+	import { ticketMeta } from '#lib/servicedesk/tickets.svelte.js';
+	import Checkbox from '#lib/ui/Checkbox.svelte';
 	import { tagColors } from '#lib/components/tags/colors.js';
 	import TagChip from '#lib/components/tags/TagChip.svelte';
 	import Async from '#lib/ui/Async.svelte';
@@ -23,8 +25,10 @@
 
 	const tags = resource(() => api.get<Tag[]>('/tags'));
 	const fields = resource(() => api.get<CustomField[]>('/custom-fields'));
+	let meta = $state<TicketMeta | null>(null);
 	$effect(() => {
 		loadClients();
+		ticketMeta().then((m) => (meta = m)).catch(() => {});
 	});
 	let busy = $state(false);
 
@@ -50,8 +54,10 @@
 	const entities: { value: FieldEntity; label: string }[] = [
 		{ value: 'agent', label: 'Agents' },
 		{ value: 'client', label: 'Clients' },
-		{ value: 'site', label: 'Sites' }
+		{ value: 'site', label: 'Sites' },
+		{ value: 'ticket', label: 'Tickets' }
 	];
+	const requiredLabels: Record<RequiredOn, string> = { never: 'Optional', create: 'Required when opening', resolve: 'Required to resolve' };
 	const kinds: { value: FieldKind; label: string }[] = [
 		{ value: 'text', label: 'Text' },
 		{ value: 'number', label: 'Number' },
@@ -60,12 +66,19 @@
 		{ value: 'select', label: 'Choice from a list' }
 	];
 	const kindLabel = (k: FieldKind) => kinds.find((x) => x.value === k)?.label ?? k;
-	type Draft = { id: string | null; entity: FieldEntity; name: string; label: string; description: string; kind: FieldKind; options: string; client_id: string; script_writable: boolean };
+	type Draft = {
+		id: string | null; entity: FieldEntity; name: string; label: string; description: string; kind: FieldKind; options: string; client_id: string; script_writable: boolean;
+		board_ids: string[]; type_ids: string[]; required_on: RequiredOn; portal_visible: boolean; portal_editable: boolean;
+	};
 	let draft = $state<Draft | null>(null);
 	function edit(f?: CustomField, entity: FieldEntity = 'agent') {
 		draft = f
-			? { id: f.id, entity: f.entity, name: f.name, label: f.label, description: f.description, kind: f.kind, options: f.options.join('\n'), client_id: f.client_id ?? '', script_writable: f.script_writable }
-			: { id: null, entity, name: '', label: '', description: '', kind: 'text', options: '', client_id: '', script_writable: false };
+			? {
+					id: f.id, entity: f.entity, name: f.name, label: f.label, description: f.description, kind: f.kind, options: f.options.join('\n'), client_id: f.client_id ?? '',
+					script_writable: f.script_writable, board_ids: [...(f.board_ids ?? [])], type_ids: [...(f.type_ids ?? [])], required_on: f.required_on ?? 'never',
+					portal_visible: !!f.portal_visible, portal_editable: !!f.portal_editable
+				}
+			: { id: null, entity, name: '', label: '', description: '', kind: 'text', options: '', client_id: '', script_writable: false, board_ids: [], type_ids: [], required_on: 'never', portal_visible: false, portal_editable: false };
 	}
 	/** A name for scripts and the API from what's typed as the label, until the name is touched. */
 	let nameTouched = $state(false);
@@ -76,12 +89,13 @@
 		e.preventDefault();
 		const d = draft!;
 		const options = d.options.split('\n').map((o) => o.trim()).filter(Boolean);
+		const scope = d.entity === 'ticket' ? { board_ids: d.board_ids, type_ids: d.type_ids, required_on: d.required_on, portal_visible: d.portal_visible, portal_editable: d.portal_visible && d.portal_editable } : {};
 		busy = true;
 		const ok = await attempt(
 			() =>
 				d.id
-					? api.put(`/custom-fields/${d.id}`, { label: d.label, description: d.description, script_writable: d.script_writable, ...(d.kind === 'select' ? { options } : {}) })
-					: api.post('/custom-fields', { entity: d.entity, name: d.name, label: d.label, description: d.description, kind: d.kind, options, client_id: d.client_id || null, script_writable: d.script_writable }),
+					? api.put(`/custom-fields/${d.id}`, { label: d.label, description: d.description, script_writable: d.script_writable, ...(d.kind === 'select' ? { options } : {}), ...scope })
+					: api.post('/custom-fields', { entity: d.entity, name: d.name, label: d.label, description: d.description, kind: d.kind, options, client_id: d.client_id || null, script_writable: d.script_writable, ...scope }),
 			`${d.label} saved.`
 		);
 		busy = false;
@@ -90,6 +104,14 @@
 			nameTouched = false;
 			fields.reload();
 		}
+	}
+	function scopeText(f: CustomField): string {
+		const b = f.board_ids?.length ? f.board_ids.map((id) => meta?.boards.find((x) => x.id === id)?.name ?? 'a board').join(', ') : 'every board';
+		const t = f.type_ids?.length ? f.type_ids.map((id) => meta?.types.find((x) => x.id === id)?.name ?? 'a type').join(', ') : 'every type';
+		return `${b}; ${t}`;
+	}
+	function toggle(list: string[], id: string, on: boolean): string[] {
+		return on ? [...list.filter((x) => x !== id), id] : list.filter((x) => x !== id);
 	}
 	async function removeField(f: CustomField) {
 		const ok = await confirmAction({
@@ -136,7 +158,7 @@
 			<div>
 				<h2 id="fields-h" class="font-semibold">Custom fields</h2>
 				<p class="text-muted text-xs">
-					Things you track that we don't collect: a warranty date, an account tier, the rack a server sits in. A field can apply to one client only.
+					Things you track that we don't collect: a warranty date, an account tier, the rack a server sits in, a PO number on a ticket. A field can apply to one client only; a ticket field to some boards and types.
 					A script can fill an agent field by printing <code class="font-mono">RMM-FIELD name=value</code> when you mark it script-writable.
 				</p>
 			</div>
@@ -158,9 +180,11 @@
 											<Badge>{kindLabel(f.kind)}</Badge>
 											{#if f.script_writable}<Badge tone="info" icon={ScrollText} title="Scripts can set it with RMM-FIELD {f.name}=…">script-writable</Badge>{/if}
 											{#if f.client_name}<Badge tone="accent">{f.client_name} only</Badge>{/if}
+											{#if f.entity === 'ticket' && f.required_on !== 'never'}<Badge tone="warning">{requiredLabels[f.required_on]}</Badge>{/if}
+											{#if f.entity === 'ticket' && f.portal_visible}<Badge tone="info">{f.portal_editable ? 'Client edits in portal' : 'Shown in portal'}</Badge>{/if}
 										</div>
 										<div class="text-muted truncate text-xs">
-											{#if f.kind === 'select'}{f.options.join(' · ')} · {/if}{plural(f.in_use, 'value')}{#if f.description} · {f.description}{/if}
+											{#if f.kind === 'select'}{f.options.join(' · ')} · {/if}{plural(f.in_use, 'value')}{#if f.entity === 'ticket'} · {scopeText(f)}{/if}{#if f.description} · {f.description}{/if}
 										</div>
 									</div>
 									<IconButton icon={Pencil} size="sm" label="Edit {f.label}" onclick={() => edit(f)} />
@@ -221,7 +245,34 @@
 				<Field label="Choices" id="f-options" hint="One per line."><Textarea id="f-options" rows={4} bind:value={draft.options} /></Field>
 			{/if}
 			<Field label="Description" id="f-desc" hint="Shown next to the field."><Input id="f-desc" bind:value={draft.description} maxlength={500} /></Field>
-			{#if !draft.id && draft.entity !== 'client'}
+			{#if draft.entity === 'ticket'}
+				<fieldset>
+					<legend class="label">Boards</legend>
+					<p class="hint mb-2 mt-0">None ticked: every board.</p>
+					<div class="grid gap-1.5 sm:grid-cols-2">
+						{#each meta?.boards ?? [] as b (b.id)}
+							<Checkbox checked={draft.board_ids.includes(b.id)} onchange={(on) => (draft!.board_ids = toggle(draft!.board_ids, b.id, on))}>{b.name}</Checkbox>
+						{/each}
+					</div>
+				</fieldset>
+				<fieldset>
+					<legend class="label">Ticket types</legend>
+					<p class="hint mb-2 mt-0">None ticked: every type, and tickets without one.</p>
+					<div class="grid gap-1.5 sm:grid-cols-2">
+						{#each meta?.types ?? [] as t (t.id)}
+							<Checkbox checked={draft.type_ids.includes(t.id)} onchange={(on) => (draft!.type_ids = toggle(draft!.type_ids, t.id, on))}>{t.name}</Checkbox>
+						{/each}
+					</div>
+				</fieldset>
+				<Field label="Required" id="f-required">
+					<Select id="f-required" bind:value={draft.required_on} options={(['never', 'create', 'resolve'] as const).map((v) => ({ value: v, label: requiredLabels[v] }))} />
+				</Field>
+				<div class="space-y-2">
+					<Switch bind:checked={draft.portal_visible}>Show it to the client in the portal</Switch>
+					{#if draft.portal_visible}<div class="ml-11.5"><Checkbox bind:checked={draft.portal_editable}>The client can fill it in</Checkbox></div>{/if}
+				</div>
+			{/if}
+			{#if !draft.id && draft.entity !== 'client' && draft.entity !== 'ticket'}
 				<Field label="Only for one client" id="f-client">
 					<Select id="f-client" bind:value={draft.client_id} options={[{ value: '', label: 'All clients' }, ...clients.list.map((c) => ({ value: c.id, label: c.name }))]} />
 				</Field>

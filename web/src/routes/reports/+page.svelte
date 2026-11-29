@@ -16,18 +16,20 @@
 	import Qbr from './Qbr.svelte';
 	import ScheduleDrawer from './ScheduleDrawer.svelte';
 	import Scheduled from './Scheduled.svelte';
+	import TicketReport from './TicketReport.svelte';
 	import UtilisationReport from './UtilisationReport.svelte';
 
 	const canUtil = $derived(allowed('time.approve') || allowed('billing.read'));
 	const canProfit = $derived(allowed('billing.read'));
 	const tabs = $derived([
 		{ value: 'desk', label: 'Service desk' },
+		{ value: 'tickets', label: 'Tickets' },
 		{ value: 'utilisation', label: 'Utilisation', hidden: !canUtil },
 		{ value: 'profitability', label: 'Profitability', hidden: !canProfit },
 		{ value: 'qbr', label: 'Business review' },
 		{ value: 'scheduled', label: 'Scheduled', hidden: !can('technician') }
 	]);
-	const tabReport: Record<string, ScheduledReport> = { desk: 'service_desk', utilisation: 'utilisation', profitability: 'profitability', qbr: 'qbr' };
+	const tabReport: Record<string, ScheduledReport> = { desk: 'service_desk', tickets: 'tickets', utilisation: 'utilisation', profitability: 'profitability', qbr: 'qbr' };
 	let scheduling = $state(false);
 	const tab = $derived(tabs.some((t) => t.value === param('tab') && !t.hidden) ? param('tab') : 'desk');
 
@@ -84,7 +86,9 @@
 {#if tab === 'qbr'}
 	<Qbr clientId={clientId()} />
 {:else if tab !== 'scheduled' && valid}
-	{#if tab === 'utilisation'}
+	{#if tab === 'tickets'}
+		<TicketReport from={range.from} to={range.to} clientId={clientId()} />
+	{:else if tab === 'utilisation'}
 		<UtilisationReport from={range.from} to={range.to} />
 	{:else if tab === 'profitability'}
 		<ProfitReport from={range.from} to={range.to} />
